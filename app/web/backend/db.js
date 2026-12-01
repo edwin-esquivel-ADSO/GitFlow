@@ -790,9 +790,12 @@ function executeMockFallback(text, params) {
   }
 
   // 13. DOCUMENTS (project_documents)
-  if (normalized.includes('from project_documents where project_id = $1')) {
+  if (normalized.includes('from project_documents') && normalized.includes('project_id = $1')) {
     const projectId = Number(params[0]);
-    const docs = mockStore.project_documents.filter(d => d.project_id === projectId);
+    const docs = mockStore.project_documents.filter(d => d.project_id === projectId).map(d => {
+      const u = mockStore.users.find(user => user.id === d.created_by_user_id);
+      return { ...d, author_username: u?.username || null, author_name: u?.name || null };
+    });
     return { rows: docs, rowCount: docs.length };
   }
 

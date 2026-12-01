@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useAuth } from '../context/AuthContext';
 import { 
   Bot, 
   Send, 
@@ -6,30 +7,33 @@ import {
   X, 
   Minimize2, 
   Maximize2, 
-  User, 
-  CheckCircle2, 
-  HelpCircle,
-  MessageSquare
+  RotateCcw
 } from 'lucide-react';
 
+const buildWelcomeMessage = (projectName) => ({
+  sender: 'bot',
+  text: `👋 ¡Hola! Soy **GitFlow Stack Asistente**, el copiloto técnico de la sala **${projectName}**.\n\nPuedo leer el contexto y documentos, detallar cualquier tarea por \`#ID\`, revisar tareas en QA, calcular el ranking de impacto, mostrar commits/PRs o reportar el avance de cualquier integrante.`,
+  suggestions: [
+    '¿De qué trata esta sala?',
+    '¿Qué tareas faltan por hacer?',
+    '¿Qué tareas están en QA?',
+    'Ver analítica y ranking del equipo'
+  ],
+  time: new Date()
+});
+
 export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) {
+  const { token } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
-  const [messages, setMessages] = useState([
-    {
-      sender: 'bot',
-      text: `👋 ¡Hola! Soy **GitBot**, el asistente de la sala **${projectName}**.\n\nPuedo leer la documentación, informarte de qué trata el proyecto, decirte qué tareas faltan o buscar qué commits y tareas ha completado cualquier integrante (ej: *"¿Qué ha hecho Edwin?"*).`,
-      suggestions: [
-        '¿De qué trata esta sala?',
-        '¿Qué tareas faltan por hacer?',
-        '¿Qué ha hecho @edwin-esquivel?',
-        '¿Qué documentos hay en las carpetas?'
-      ],
-      time: new Date()
-    }
-  ]);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [messages, setMessages] = useState(() => [buildWelcomeMessage(projectName)]);
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    setMessages([buildWelcomeMessage(projectName)]);
+  }, [projectId, projectName]);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -40,6 +44,10 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
       scrollToBottom();
     }
   }, [messages, isOpen]);
+
+  const handleResetChat = () => {
+    setMessages([buildWelcomeMessage(projectName)]);
+  };
 
   const handleSendMessage = async (customMessage) => {
     const textToSend = customMessage || inputText;
@@ -56,9 +64,13 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
     setIsTyping(true);
 
     try {
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      };
       const res = await fetch(`/api/projects/${projectId}/chatbot`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ message: textToSend })
       });
 
@@ -78,7 +90,7 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
           ...prev,
           {
             sender: 'bot',
-            text: 'Disculpa, no pude procesar tu consulta en este momento.',
+            text: data.error || 'Disculpa, no pude procesar tu consulta en este momento.',
             suggestions: ['¿De qué trata esta sala?', '¿Qué tareas faltan?'],
             time: new Date()
           }
@@ -90,7 +102,7 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
         ...prev,
         {
           sender: 'bot',
-          text: 'Error de conexión con el asistente de la sala.',
+          text: 'Error de conexión con GitFlow Stack Asistente.',
           suggestions: [],
           time: new Date()
         }
@@ -194,17 +206,23 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
         <button
           onClick={() => setIsOpen(true)}
           className="fixed bottom-20 md:bottom-6 right-5 z-40 flex items-center gap-2.5 px-4 py-3 rounded-full bg-gradient-to-tr from-brand-cyan to-brand-violet text-dark-950 font-bold text-xs shadow-xl shadow-brand-cyan/25 hover:scale-105 active:scale-95 transition-all group"
-          title="Abrir Asistente AI de la Sala"
+          title="Abrir GitFlow Stack Asistente"
         >
           <Bot className="w-5 h-5 text-dark-950 group-hover:rotate-12 transition-transform" />
-          <span className="hidden sm:inline font-extrabold tracking-tight">GitBot Asistente</span>
+          <span className="hidden sm:inline font-extrabold tracking-tight">GitFlow Stack Asistente</span>
           <span className="w-2 h-2 rounded-full bg-dark-950 animate-ping" />
         </button>
       )}
 
       {/* Chatbot Window */}
       {isOpen && (
-        <div className="fixed bottom-20 md:bottom-6 right-3 sm:right-6 z-50 w-[calc(100vw-1.5rem)] sm:w-[420px] h-[550px] max-h-[82vh] rounded-3xl glass-panel border border-slate-300 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 flex flex-col overflow-hidden animate-fade-in font-sans">
+        <div
+          className={`fixed bottom-20 md:bottom-6 right-3 sm:right-6 z-50 rounded-3xl glass-panel border border-slate-300 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 flex flex-col overflow-hidden animate-fade-in font-sans transition-all ${
+            isExpanded
+              ? 'w-[calc(100vw-1.5rem)] sm:w-[560px] h-[660px] max-h-[88vh]'
+              : 'w-[calc(100vw-1.5rem)] sm:w-[430px] h-[560px] max-h-[82vh]'
+          }`}
+        >
           
           {/* Header */}
           <div className="p-3.5 px-4 bg-slate-100 dark:bg-dark-950/90 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
@@ -214,17 +232,34 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
               </div>
               <div>
                 <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5 font-sans">
-                  GitBot Asistente
+                  GitFlow Stack Asistente
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                 </h3>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate max-w-[200px]">
-                  Asistente de {projectName}
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate max-w-[210px]">
+                  Copiloto de {projectName}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-1">
               <button
+                type="button"
+                onClick={handleResetChat}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors"
+                title="Reiniciar conversación"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsExpanded(prev => !prev)}
+                className="hidden sm:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors"
+                title={isExpanded ? 'Contraer ventana' : 'Ampliar ventana'}
+              >
+                {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
                 onClick={() => setIsOpen(false)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors"
                 title="Cerrar chat"
@@ -273,12 +308,34 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
             ))}
 
             {isTyping && (
-              <div className="flex items-center gap-2 p-3 max-w-[60%] rounded-2xl bg-slate-100 dark:bg-dark-950/80 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 font-mono">
+              <div className="flex items-center gap-2 p-3 max-w-[75%] rounded-2xl bg-slate-100 dark:bg-dark-950/80 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 font-mono">
                 <Sparkles className="w-3.5 h-3.5 text-brand-cyan animate-spin" />
-                <span>GitBot analizando...</span>
+                <span>GitFlow Stack Asistente analizando...</span>
               </div>
             )}
             <div ref={messagesEndRef} />
+          </div>
+
+          {/* Quick Actions Bar */}
+          <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800/80 bg-slate-50/70 dark:bg-dark-950/60 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+            {[
+              { label: 'Resumen', q: '¿De qué trata esta sala?' },
+              { label: 'QA', q: '¿Qué tareas están en QA?' },
+              { label: 'Analítica', q: 'Ver analítica y ranking del equipo' },
+              { label: 'PRs & Commits', q: 'Pull Requests y últimos commits' },
+              { label: 'Miembros', q: '¿Quiénes son los miembros del equipo?' },
+              { label: 'Docs', q: '¿Qué documentos hay en las carpetas?' }
+            ].map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => handleSendMessage(item.q)}
+                disabled={isTyping}
+                className="shrink-0 text-[10px] font-mono px-2 py-0.5 rounded-lg bg-white dark:bg-dark-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-brand-cyan hover:text-cyan-700 dark:hover:text-brand-cyan transition-colors"
+              >
+                {item.label}
+              </button>
+            ))}
           </div>
 
           {/* Input Bar */}
@@ -293,7 +350,7 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Pregúntale a GitBot sobre la sala o un miembro..."
+              placeholder="Pregunta por una tarea (#18), miembro, PR o documento..."
               className="flex-1 px-3 py-2 text-xs sm:text-[13px] rounded-xl bg-white dark:bg-dark-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-brand-cyan font-sans"
             />
             <button
