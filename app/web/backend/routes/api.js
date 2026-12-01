@@ -2,8 +2,25 @@ const express = require('express');
 const db = require('../db');
 const { authenticateToken, optionalToken } = require('../middleware/auth');
 const { sendRoomCreatedEmail, sendRoomJoinedEmail } = require('../utils/mailer');
+const {
+  syncProjectWithGitHub,
+  upsertCommitRecord,
+  getCachedPullRequests
+} = require('../services/githubSync');
 
 const router = express.Router();
+
+let faultyColEnsured = false;
+async function ensureCommitsHealthColumn() {
+  if (faultyColEnsured) return;
+  try {
+    await db.query('ALTER TABLE commits ADD COLUMN IF NOT EXISTS is_faulty BOOLEAN DEFAULT FALSE');
+  } catch {
+    // Safe ignore in mock fallback mode
+  } finally {
+    faultyColEnsured = true;
+  }
+}
 
 // -----------------------------------------------------------------------------
 // 1. SALAS (ROOMS / PROJECTS) & DYNAMIC 5-MINUTE CODES
@@ -144,7 +161,7 @@ async function getRoomAccess(projectId, reqUser) {
   );
   if (projRes.rows.length === 0) return { hasAccess: false, notFound: true };
   const project = projRes.rows[0];
-  if (project.owner_id === reqUser.id) {
+  if (Number(project.owner_id) === Number(reqUser.id)) {
     return { hasAccess: true, isOwner: true, role: 'OWNER', project };
   }
   const memberRes = await db.query(
@@ -155,6 +172,34 @@ async function getRoomAccess(projectId, reqUser) {
     return { hasAccess: true, isOwner: false, role: memberRes.rows[0].role, project };
   }
   return { hasAccess: false, notMember: true, isOwner: false, project };
+}
+
+/**
+ * Attaches linked commits array to each task object in a list.
+ */
+async function attachCommitsToTasks(projectId, tasksList) {
+  if (!Array.isArray(tasksList) || tasksList.length === 0) return tasksList;
+  const commitsRes = await db.query(
+    `SELECT id, task_id, hash, message, author_name, url, timestamp
+     FROM commits
+     WHERE project_id = $1 AND task_id IS NOT NULL
+     ORDER BY timestamp DESC`,
+    [projectId]
+  );
+  const commitsByTask = new Map();
+  for (const c of commitsRes.rows) {
+    const tid = Number(c.task_id);
+    if (!commitsByTask.has(tid)) commitsByTask.set(tid, []);
+    commitsByTask.get(tid).push(c);
+  }
+  return tasksList.map(t => {
+    const taskCommits = commitsByTask.get(Number(t.id)) || [];
+    return {
+      ...t,
+      commits: taskCommits,
+      commits_count: taskCommits.length || parseInt(t.commits_count, 10) || 0
+    };
+  });
 }
 
 /**
@@ -227,6 +272,13 @@ router.get('/projects/:id', optionalToken, async (req, res) => {
 router.post('/projects/:id/repos', optionalToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
     const { repo } = req.body;
     if (!repo || !repo.trim()) {
       return res.status(400).json({ error: 'El nombre del repositorio es requerido (ej. usuario/repositorio).' });
@@ -544,11 +596,12 @@ router.get('/projects/:id/tasks', optionalToken, async (req, res) => {
     }
 
     const result = await db.query(tasksQuery, params);
+    const tasksWithCommits = await attachCommitsToTasks(projectId, result.rows);
 
     res.json({
       success: true,
       isOwnerView: isOwner,
-      tasks: result.rows
+      tasks: tasksWithCommits
     });
   } catch (error) {
     console.error('[API Tasks Error]:', error.message);
@@ -723,7 +776,7 @@ router.post('/tasks/:id/commit', optionalToken, async (req, res) => {
       return res.status(400).json({ error: 'El hash o identificador del commit es requerido.' });
     }
 
-    const cleanHash = hash.trim().replace(/^#/, '').substring(0, 7);
+    const cleanHash = hash.trim().replace(/^#/, '').substring(0, 7).toLowerCase();
     const taskRes = await db.query('SELECT * FROM tasks WHERE id = $1', [taskId]);
     if (taskRes.rows.length === 0) {
       return res.status(404).json({ error: 'Tarea no encontrada.' });
@@ -743,13 +796,16 @@ router.post('/tasks/:id/commit', optionalToken, async (req, res) => {
     const authorUsername = req.user ? req.user.username : 'developer';
     const commitMsg = message && message.trim() ? message.trim() : `feat: avance en tarea #${taskId} [${targetRepo}]`;
 
-    const insertCommitRes = await db.query(`
-      INSERT INTO commits (project_id, task_id, user_id, hash, message, author_name, url, timestamp)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
-      RETURNING *
-    `, [task.project_id, taskId, req.user ? req.user.id : 1, cleanHash, commitMsg, authorUsername, commitUrl]);
-
-    const savedCommit = insertCommitRes.rows[0];
+    const { commit: savedCommit } = await upsertCommitRecord({
+      projectId: task.project_id,
+      taskId,
+      userId: req.user ? req.user.id : 1,
+      hash: cleanHash,
+      message: commitMsg,
+      authorName: authorUsername,
+      url: commitUrl,
+      timestamp: new Date()
+    });
 
     const io = req.app.get('socketio');
     if (io) {
@@ -830,7 +886,8 @@ router.get('/projects/:id/history', optionalToken, async (req, res) => {
     }
 
     const result = await db.query(query, params);
-    res.json({ success: true, history: result.rows, isOwner });
+    const historyWithCommits = await attachCommitsToTasks(projectId, result.rows);
+    res.json({ success: true, history: historyWithCommits, isOwner });
   } catch (error) {
     console.error('[API Task History Error]:', error.message);
     res.status(500).json({ error: 'Error al consultar historial de tareas.' });
@@ -1109,9 +1166,9 @@ router.get('/users/profile/me', authenticateToken, async (req, res) => {
       ORDER BY t.completed_at DESC NULLS LAST
     `, [userId]);
 
-    // Personal commits
+    // Personal commits (case-insensitive author match)
     const commitsRes = await db.query(`
-      SELECT * FROM commits WHERE user_id = $1 OR author_name = $2 ORDER BY timestamp DESC LIMIT 20
+      SELECT * FROM commits WHERE user_id = $1 OR LOWER(author_name) = LOWER($2) ORDER BY timestamp DESC LIMIT 20
     `, [userId, userProfile.username]);
 
     const completedCount = completedTasksRes.rows.length;
@@ -1213,21 +1270,49 @@ router.get('/projects/:id/dashboard', optionalToken, async (req, res) => {
       FROM commits c
       LEFT JOIN tasks t ON t.id = c.task_id
       WHERE c.project_id = $1
-      ORDER BY c.timestamp DESC LIMIT 25
+      ORDER BY c.timestamp DESC
     `, [projectId]);
 
-    const usersRes = await db.query('SELECT id, username, name, avatar_url, custom_avatar FROM users');
-    const contributors = usersRes.rows.map(user => {
-      const userCommits = commitsRes.rows.filter(c => c.author_name === user.username);
+    const roomUsersRes = await db.query(`
+      SELECT DISTINCT u.id, u.username, u.name, u.avatar_url, u.custom_avatar
+      FROM users u
+      WHERE u.id = $2
+         OR EXISTS (
+           SELECT 1 FROM project_members pm WHERE pm.project_id = $1 AND pm.user_id = u.id
+         )
+      ORDER BY u.id ASC
+    `, [projectId, access.project.owner_id]);
+
+    const doneTasksRes = await db.query(`
+      SELECT assigned_to_user_id, COUNT(*) AS done_count
+      FROM tasks
+      WHERE project_id = $1 AND status = 'DONE' AND assigned_to_user_id IS NOT NULL
+      GROUP BY assigned_to_user_id
+    `, [projectId]);
+    const doneByUser = new Map(
+      doneTasksRes.rows.map(r => [Number(r.assigned_to_user_id), parseInt(r.done_count, 10) || 0])
+    );
+
+    const memberRows = roomUsersRes.rows.length > 0
+      ? roomUsersRes.rows
+      : (await db.query('SELECT id, username, name, avatar_url, custom_avatar FROM users')).rows;
+
+    const contributors = memberRows.map(user => {
+      const uname = (user.username || '').toLowerCase();
+      const userCommits = commitsRes.rows.filter(
+        c => Number(c.user_id) === Number(user.id) || (c.author_name || '').toLowerCase() === uname
+      );
+      const completedTasks = doneByUser.get(Number(user.id)) || 0;
       return {
         id: user.id,
         username: user.username,
         name: user.name,
         avatar_url: user.custom_avatar || user.avatar_url,
         commits_count: userCommits.length,
-        impact_score: (userCommits.length * 10) + (user.id === 1 ? 50 : 25)
+        completed_tasks: completedTasks,
+        impact_score: (userCommits.length * 10) + (completedTasks * 25)
       };
-    }).sort((a, b) => b.impact_score - a.impact_score);
+    }).sort((a, b) => b.impact_score - a.impact_score || b.commits_count - a.commits_count);
 
     const completionRate = taskCounts.total > 0 ? Math.round((taskCounts.DONE / taskCounts.total) * 100) : 0;
 
@@ -1237,13 +1322,89 @@ router.get('/projects/:id/dashboard', optionalToken, async (req, res) => {
         taskCounts,
         completionRate,
         totalCommits: commitsRes.rows.length,
-        recentCommits: commitsRes.rows,
+        recentCommits: commitsRes.rows.slice(0, 50),
+        pullRequests: getCachedPullRequests(projectId),
         contributors
       }
     });
   } catch (error) {
     console.error('[API Dashboard Error]:', error.message);
     res.status(500).json({ error: 'Error al calcular analítica.' });
+  }
+});
+
+/**
+ * POST /api/projects/:id/sync-github
+ * Safely pulls recent commits across branches & PRs from connected GitHub repo(s) without duplicating existing records.
+ */
+router.post('/projects/:id/sync-github', optionalToken, async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
+    const force = req.body?.force !== false;
+    const io = req.app.get('socketio');
+    const syncResult = await syncProjectWithGitHub(projectId, { force, io });
+
+    res.json({
+      success: true,
+      ...syncResult,
+      message: syncResult.syncedCount > 0
+        ? `Se sincronizaron ${syncResult.syncedCount} commit(s) nuevos desde GitHub.`
+        : 'Telemetría ya está al día con los últimos commits y PRs de GitHub.'
+    });
+  } catch (error) {
+    console.error('[API GitHub Sync Error]:', error.message);
+    res.status(500).json({ error: 'Error al sincronizar commits desde GitHub.' });
+  }
+});
+
+/**
+ * GET /api/projects/:id/github-activity
+ * Auto-syncs (with 30s cooldown) and returns commits + Pull Requests for Telemetry view.
+ */
+router.get('/projects/:id/github-activity', optionalToken, async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
+    const io = req.app.get('socketio');
+    const syncResult = await syncProjectWithGitHub(projectId, { force: false, io });
+
+    const commitsRes = await db.query(`
+      SELECT c.*, t.title as task_title
+      FROM commits c
+      LEFT JOIN tasks t ON t.id = c.task_id
+      WHERE c.project_id = $1
+      ORDER BY c.timestamp DESC
+      LIMIT 60
+    `, [projectId]);
+
+    res.json({
+      success: true,
+      syncedCount: syncResult.syncedCount,
+      branchesScanned: syncResult.branchesScanned,
+      pullRequests: syncResult.pullRequests,
+      commits: commitsRes.rows,
+      warnings: syncResult.warnings
+    });
+  } catch (error) {
+    console.error('[API GitHub Activity Error]:', error.message);
+    res.status(500).json({ error: 'Error al consultar actividad de GitHub.' });
   }
 });
 
@@ -1331,7 +1492,9 @@ router.post('/projects/:id/chatbot', optionalToken, async (req, res) => {
     if (targetUser) {
       const userTasks = activeTasks.filter(t => t.assigned_to_user_id === targetUser.id);
       const userDone = completedTasks.filter(t => t.assigned_to_user_id === targetUser.id);
-      const userCommits = commits.filter(c => c.author_name === targetUser.username || c.user_id === targetUser.id);
+      const userCommits = commits.filter(
+        c => (c.author_name || '').toLowerCase() === (targetUser.username || '').toLowerCase() || Number(c.user_id) === Number(targetUser.id)
+      );
 
       reply = `### 👤 Reporte de Actividad: **${targetUser.name || targetUser.username}** (@${targetUser.username})\n\n`;
 
@@ -1445,6 +1608,7 @@ router.post('/projects/:id/chatbot', optionalToken, async (req, res) => {
  */
 router.get('/projects/:id/commit-health', optionalToken, async (req, res) => {
   try {
+    await ensureCommitsHealthColumn();
     const projectId = parseInt(req.params.id, 10);
     const access = await getRoomAccess(projectId, req.user);
 
@@ -1504,7 +1668,15 @@ router.get('/projects/:id/commit-health', optionalToken, async (req, res) => {
  */
 router.post('/projects/:id/commits/:hash/toggle-faulty', optionalToken, async (req, res) => {
   try {
+    await ensureCommitsHealthColumn();
     const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
     const { hash } = req.params;
     const { is_faulty } = req.body;
 
@@ -1553,6 +1725,13 @@ router.post('/projects/:id/commits/:hash/toggle-faulty', optionalToken, async (r
 router.post('/projects/:id/rollback', authenticateToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
 
     // Rollback any erroneous 'DONE' or broken tasks to stable 'TODO' or 'IN_PROGRESS'
     await db.query(`

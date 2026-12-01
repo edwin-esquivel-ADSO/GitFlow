@@ -81,6 +81,8 @@ test('Multi-Repo: Add connected repository and link commit to task', async () =>
   const commitRes = await db.query(`
     INSERT INTO commits (project_id, task_id, user_id, hash, message, author_name, url, timestamp)
     VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+    ON CONFLICT (project_id, hash) DO UPDATE
+    SET task_id = EXCLUDED.task_id, message = EXCLUDED.message
     RETURNING *
   `, [1, 1, 1, 'f608773', 'feat: soporte multi-repo autónomo #1', 'edwin-esquivel', 'https://github.com/edwin-esquivel-ADSO/GitFlow/commit/f608773']);
 

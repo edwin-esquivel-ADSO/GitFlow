@@ -21,13 +21,14 @@ import {
   ArrowRight
 } from 'lucide-react';
 
-export default function CommitRollbackManager({ projectId = 1, project }) {
+export default function CommitRollbackManager({ projectId = 1, project, refreshKey = 0 }) {
   const { token } = useAuth();
   const { socket } = useSocket();
   const { showToast, confirm } = useUIFeedback();
 
   const [healthData, setHealthData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState(null);
   const [restoring, setRestoring] = useState(false);
   const [showExplainer, setShowExplainer] = useState(false);
 
@@ -35,13 +36,18 @@ export default function CommitRollbackManager({ projectId = 1, project }) {
 
   const fetchHealth = async () => {
     try {
-      const res = await fetch(`/api/projects/${projectId}/commit-health`);
+      setErrorMsg(null);
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch(`/api/projects/${projectId}/commit-health`, { headers });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setHealthData(data);
+      } else {
+        setErrorMsg(data.error || 'No se pudo cargar el estado de salud de los commits.');
       }
     } catch (err) {
       console.error('Error fetching commit health:', err);
+      setErrorMsg('Error de conexión al evaluar salud de commits.');
     } finally {
       setLoading(false);
     }
@@ -49,7 +55,7 @@ export default function CommitRollbackManager({ projectId = 1, project }) {
 
   useEffect(() => {
     fetchHealth();
-  }, [projectId]);
+  }, [projectId, token, refreshKey]);
 
   useEffect(() => {
     if (!socket) return;
@@ -61,7 +67,7 @@ export default function CommitRollbackManager({ projectId = 1, project }) {
       socket.off('project_rolled_back', fetchHealth);
       socket.off('commit_health_changed', fetchHealth);
     };
-  }, [socket]);
+  }, [socket, projectId, token]);
 
   // Execute Rollback
   const handleRollback = async () => {
@@ -120,7 +126,30 @@ export default function CommitRollbackManager({ projectId = 1, project }) {
     }
   };
 
-  if (!healthData) return null;
+  if (loading) {
+    return (
+      <div className="p-6 rounded-3xl glass-panel border border-slate-200 dark:border-slate-800 bg-white dark:bg-dark-900/60 text-center text-xs font-mono text-slate-500">
+        Evaluando salud de commits y puntos de restauración...
+      </div>
+    );
+  }
+
+  if (errorMsg || !healthData) {
+    return (
+      <div className="p-5 rounded-3xl border border-rose-500/30 bg-rose-500/10 text-center space-y-2">
+        <p className="text-xs font-mono font-bold text-rose-500">
+          {errorMsg || 'No se pudo cargar el control de commits.'}
+        </p>
+        <button
+          type="button"
+          onClick={fetchHealth}
+          className="text-xs font-mono font-semibold px-3 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-slate-800"
+        >
+          Reintentar
+        </button>
+      </div>
+    );
+  }
 
   const faultyCommits = healthData.faultyCommits || [];
   const evaluatedCommits = healthData.evaluatedCommits || [];

@@ -1,15 +1,60 @@
 const express = require('express');
 const db = require('../db');
+const {
+  extractTaskIds,
+  findProjectsByRepo,
+  upsertCommitRecord,
+  syncProjectWithGitHub
+} = require('../services/githubSync');
 
 const router = express.Router();
 
 /**
+ * Helper to apply task status progression from a commit or PR message
+ */
+async function applyTaskProgression(projectId, taskIds, message, { moveToReview = false } = {}) {
+  let primaryTaskId = null;
+  let updatedTask = null;
+
+  for (const candidateId of taskIds) {
+    const taskCheck = await db.query('SELECT * FROM tasks WHERE id = $1 AND project_id = $2', [candidateId, projectId]);
+    if (taskCheck.rows.length === 0) continue;
+
+    if (!primaryTaskId) primaryTaskId = candidateId;
+    const currentTask = taskCheck.rows[0];
+    const closeRegex = /(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolvido)\s+#\d+/i;
+
+    if (closeRegex.test(message) && currentTask.status !== 'DONE') {
+      const res = await db.query(
+        "UPDATE tasks SET status = 'DONE', is_archived = true, completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *",
+        [candidateId]
+      );
+      updatedTask = res.rows[0];
+    } else if (moveToReview && (currentTask.status === 'TODO' || currentTask.status === 'IN_PROGRESS')) {
+      const res = await db.query(
+        "UPDATE tasks SET status = 'REVIEW', updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *",
+        [candidateId]
+      );
+      updatedTask = res.rows[0];
+    } else if (currentTask.status === 'TODO') {
+      const res = await db.query(
+        "UPDATE tasks SET status = 'IN_PROGRESS', updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *",
+        [candidateId]
+      );
+      updatedTask = res.rows[0];
+    }
+  }
+
+  return { primaryTaskId, updatedTask };
+}
+
+/**
  * 1. POST /api/webhook/github
- * Listens for GitHub Webhook events (Push, Ping)
+ * Listens for GitHub Webhook events (Push, Pull Request, Ping)
  */
 router.post('/github', async (req, res) => {
   const event = req.headers['x-github-event'] || 'push';
-  const payload = req.body;
+  const payload = req.body || {};
 
   // Handle GitHub Ping event
   if (event === 'ping') {
@@ -17,129 +62,168 @@ router.post('/github', async (req, res) => {
     return res.status(200).json({ message: 'Pong! Webhook configured successfully on GitFlow.' });
   }
 
-  if (event !== 'push') {
+  if (event !== 'push' && event !== 'pull_request') {
     return res.status(200).json({ message: `Ignored event: ${event}` });
   }
 
   try {
     const io = req.app.get('socketio');
     const repoFullName = payload.repository ? payload.repository.full_name : null;
-    const commits = payload.commits || [];
 
+    // Find all associated non-deleted projects in DB (case-insensitive & multi-repo aware)
+    let matchedProjects = repoFullName ? await findProjectsByRepo(repoFullName) : [];
+    if (matchedProjects.length === 0) {
+      matchedProjects = [{ id: 1 }]; // Fallback to main project if not matched
+    }
+
+    // Handle Pull Request events (opened, synchronize, reopened, closed/merged)
+    if (event === 'pull_request') {
+      const pr = payload.pull_request || {};
+      const action = payload.action || 'opened';
+      const prAuthor = (pr.user && pr.user.login) || 'developer';
+      const prText = `${pr.title || ''} ${pr.body || ''} ${(pr.head && pr.head.ref) || ''}`;
+      const taskIds = extractTaskIds(prText);
+      const isMerged = action === 'closed' && Boolean(pr.merged);
+
+      const processed = [];
+
+      for (const proj of matchedProjects) {
+        const projectId = proj.id;
+
+        const userRes = await db.query('SELECT id, username FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1', [prAuthor]);
+        const userId = userRes.rows[0] ? userRes.rows[0].id : null;
+        const canonicalAuthor = userRes.rows[0] ? userRes.rows[0].username : prAuthor;
+
+        const { primaryTaskId, updatedTask } = await applyTaskProgression(
+          projectId,
+          taskIds,
+          prText,
+          { moveToReview: action === 'opened' || action === 'reopened' }
+        );
+
+        // If PR is merged and has a merge commit SHA, upsert it immediately
+        if (isMerged && pr.merge_commit_sha) {
+          const mergeMsg = `Merge pull request #${pr.number} from ${(pr.head && pr.head.ref) || 'branch'}: ${pr.title || ''}`.trim();
+          const mergeUrl = payload.repository
+            ? `${payload.repository.html_url}/commit/${pr.merge_commit_sha}`
+            : pr.html_url || '';
+
+          const { commit: savedCommit } = await upsertCommitRecord({
+            projectId,
+            taskId: primaryTaskId,
+            userId,
+            hash: pr.merge_commit_sha,
+            message: mergeMsg,
+            authorName: canonicalAuthor,
+            url: mergeUrl,
+            timestamp: pr.merged_at ? new Date(pr.merged_at) : new Date()
+          });
+
+          if (savedCommit) {
+            processed.push(savedCommit);
+            if (io) {
+              io.to(`project_${projectId}`).emit('new_commit', {
+                commit: savedCommit,
+                task_id: primaryTaskId,
+                task: updatedTask,
+                author: { username: canonicalAuthor, avatar_url: `https://github.com/${canonicalAuthor}.png` },
+                repo: repoFullName,
+                received_at: new Date()
+              });
+            }
+          }
+        }
+
+        if (io) {
+          io.to(`project_${projectId}`).emit('pull_request_event', {
+            projectId,
+            action: isMerged ? 'merged' : action,
+            number: pr.number,
+            title: pr.title,
+            html_url: pr.html_url,
+            author: canonicalAuthor
+          });
+          if (updatedTask) {
+            io.to(`project_${projectId}`).emit('task_status_changed', updatedTask);
+          }
+        }
+
+        // Sync PR branch/merge commits immediately in background
+        syncProjectWithGitHub(projectId, { force: true, io }).catch(err =>
+          console.warn('[Webhook PR Sync Warn]:', err.message)
+        );
+      }
+
+      return res.status(200).json({
+        success: true,
+        event: 'pull_request',
+        action: isMerged ? 'merged' : action,
+        commits: processed,
+        message: `Pull Request #${pr.number || '?'} (${isMerged ? 'merged' : action}) procesado.`
+      });
+    }
+
+    // Handle Push events
+    const commits = payload.commits || [];
     if (commits.length === 0) {
       return res.status(200).json({ message: 'No commits in payload to process.' });
     }
 
-    // Find the associated project in DB
-    let projectResult;
-    if (repoFullName) {
-      projectResult = await db.query('SELECT * FROM projects WHERE github_repo = $1', [repoFullName]);
-    }
-
-    let projectId = 1; // Default to main project if not matched
-    if (projectResult && projectResult.rows.length > 0) {
-      projectId = projectResult.rows[0].id;
-    }
-
     const processed = [];
 
-    // Process each commit
-    for (const commit of commits) {
-      const commitHash = (commit.id || commit.sha || 'hash_' + Date.now()).substring(0, 7);
-      const commitMessage = commit.message || 'Sin mensaje de commit';
-      const commitUrl = commit.url || (payload.repository ? `${payload.repository.html_url}/commit/${commit.id}` : '');
-      const authorUsername = (commit.author && (commit.author.username || commit.author.name)) || 'developer';
-      const commitTimestamp = commit.timestamp ? new Date(commit.timestamp) : new Date();
+    for (const proj of matchedProjects) {
+      const projectId = proj.id;
 
-      // Find user id in DB
-      let userId = null;
-      const userRes = await db.query('SELECT id FROM users WHERE username = $1', [authorUsername]);
-      if (userRes.rows.length > 0) {
-        userId = userRes.rows[0].id;
-      }
+      for (const commit of commits) {
+        const commitHash = (commit.id || commit.sha || 'hash_' + Date.now()).substring(0, 7).toLowerCase();
+        const commitMessage = commit.message || 'Sin mensaje de commit';
+        const firstLineMsg = commitMessage.split('\n')[0].trim();
+        const commitUrl = commit.url || (payload.repository ? `${payload.repository.html_url}/commit/${commit.id}` : '');
+        const rawAuthor = (commit.author && (commit.author.username || commit.author.name)) || 'developer';
+        const commitTimestamp = commit.timestamp ? new Date(commit.timestamp) : new Date();
 
-      // Extract Task ID from commit message via RegEx
-      // Examples: "feat: login integrado #12", "fixes #5", "close #3", "task #7"
-      const taskRegex = /#(\d+)/i;
-      const match = commitMessage.match(taskRegex);
+        const userRes = await db.query('SELECT id, username FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1', [rawAuthor]);
+        const userId = userRes.rows[0] ? userRes.rows[0].id : null;
+        const authorUsername = userRes.rows[0] ? userRes.rows[0].username : rawAuthor;
 
-      let taskId = null;
-      let updatedTask = null;
+        const taskIds = extractTaskIds(commitMessage);
+        const { primaryTaskId: taskId, updatedTask } = await applyTaskProgression(projectId, taskIds, commitMessage);
 
-      if (match && match[1]) {
-        const extractedTaskId = parseInt(match[1], 10);
-        const taskCheck = await db.query('SELECT * FROM tasks WHERE id = $1 AND project_id = $2', [extractedTaskId, projectId]);
+        const { commit: savedCommit } = await upsertCommitRecord({
+          projectId,
+          taskId,
+          userId,
+          hash: commitHash,
+          message: firstLineMsg,
+          authorName: authorUsername,
+          url: commitUrl,
+          timestamp: commitTimestamp
+        });
 
-        if (taskCheck.rows.length > 0) {
-          taskId = extractedTaskId;
-          const currentTask = taskCheck.rows[0];
+        if (savedCommit) {
+          processed.push(savedCommit);
 
-          // Check if message indicates closure (e.g., "fix #1", "closes #1", "resolves #1")
-          const closeRegex = /(?:fix|fixes|fixed|close|closes|closed|resolve|resolves|resolvido)\s+#\d+/i;
-          if (closeRegex.test(commitMessage) && currentTask.status !== 'DONE') {
-            const updateStatusQuery = `
-              UPDATE tasks 
-              SET status = 'DONE', updated_at = CURRENT_TIMESTAMP 
-              WHERE id = $1 
-              RETURNING *
-            `;
-            const updatedTaskRes = await db.query(updateStatusQuery, [taskId]);
-            updatedTask = updatedTaskRes.rows[0];
-          } else if (currentTask.status === 'TODO') {
-            // Auto-advance from TODO to IN_PROGRESS on initial commit
-            const advanceTaskQuery = `
-              UPDATE tasks 
-              SET status = 'IN_PROGRESS', updated_at = CURRENT_TIMESTAMP 
-              WHERE id = $1 
-              RETURNING *
-            `;
-            const advancedTaskRes = await db.query(advanceTaskQuery, [taskId]);
-            updatedTask = advancedTaskRes.rows[0];
+          if (io) {
+            const eventPayload = {
+              commit: savedCommit,
+              task_id: taskId,
+              task: updatedTask,
+              author: {
+                username: authorUsername,
+                avatar_url: `https://github.com/${authorUsername}.png`
+              },
+              repo: repoFullName,
+              received_at: new Date()
+            };
+
+            io.emit('new_commit', eventPayload);
+            io.to(`project_${projectId}`).emit('new_commit', eventPayload);
+
+            if (updatedTask) {
+              io.emit('task_status_changed', updatedTask);
+              io.to(`project_${projectId}`).emit('task_status_changed', updatedTask);
+            }
           }
-        }
-      }
-
-      // Insert commit record in PostgreSQL using Prepared Statement
-      const insertCommitQuery = `
-        INSERT INTO commits (project_id, task_id, user_id, hash, message, author_name, url, timestamp) 
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) 
-        RETURNING *
-      `;
-      const commitInsertRes = await db.query(insertCommitQuery, [
-        projectId,
-        taskId,
-        userId,
-        commitHash,
-        commitMessage,
-        authorUsername,
-        commitUrl,
-        commitTimestamp
-      ]);
-
-      const savedCommit = commitInsertRes.rows[0];
-      processed.push(savedCommit);
-
-      // Emit real-time WebSocket events to all subscribers
-      if (io) {
-        const eventPayload = {
-          commit: savedCommit,
-          task_id: taskId,
-          task: updatedTask,
-          author: {
-            username: authorUsername,
-            avatar_url: `https://github.com/${authorUsername}.png`
-          },
-          repo: repoFullName,
-          received_at: new Date()
-        };
-
-        // Broadcast to general room and project specific room
-        io.emit('new_commit', eventPayload);
-        io.to(`project_${projectId}`).emit('new_commit', eventPayload);
-
-        if (updatedTask) {
-          io.emit('task_status_changed', updatedTask);
-          io.to(`project_${projectId}`).emit('task_status_changed', updatedTask);
         }
       }
     }

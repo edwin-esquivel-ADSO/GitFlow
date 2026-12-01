@@ -91,10 +91,27 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
 
   const loadUsers = async () => {
     try {
-      const res = await fetch('/api/users');
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch('/api/users', { headers });
       const data = await res.json();
-      if (data.success) {
-        setTeamUsers(data.users);
+      if (data.success && Array.isArray(data.users)) {
+        const roomMembers = Array.isArray(project?.members) && project.members.length > 0
+          ? project.members.map(m => ({
+              id: m.user_id || m.id,
+              username: m.username,
+              name: m.name
+            }))
+          : data.users;
+        const unique = [];
+        const seenLower = new Set();
+        for (const u of roomMembers) {
+          const key = String(u.username || '').toLowerCase();
+          if (key && !seenLower.has(key)) {
+            seenLower.add(key);
+            unique.push(u);
+          }
+        }
+        setTeamUsers(unique);
       }
     } catch (err) {
       console.error('[Kanban] Error loading team users:', err);
@@ -104,7 +121,7 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
   useEffect(() => {
     loadTasks();
     loadUsers();
-  }, [projectId, token]);
+  }, [projectId, token, project?.members]);
 
   // WebSocket Live Updates
   useEffect(() => {
@@ -126,10 +143,14 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
     const handleNewCommit = (payload) => {
       if (payload.task_id) {
         setTasks(prev => prev.map(t => {
-          if (t.id === payload.task_id) {
+          if (Number(t.id) === Number(payload.task_id)) {
+            const existingCommits = Array.isArray(t.commits) ? t.commits : [];
+            const alreadyInList = existingCommits.some(c => c.hash === payload.commit.hash);
+            const nextCommits = alreadyInList ? existingCommits : [payload.commit, ...existingCommits];
             return {
               ...t,
-              commits_count: (t.commits_count || 0) + 1,
+              commits: nextCommits,
+              commits_count: nextCommits.length,
               latest_commit_hash: payload.commit.hash,
               latest_commit_url: payload.commit.url
             };
@@ -535,8 +556,22 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                           </span>
                         </div>
 
-                        {/* Commits Pill with link */}
-                        <div className="flex items-center gap-1.5">
+                        {/* Commits Pill with direct GitHub links */}
+                        <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                          {Array.isArray(task.commits) && task.commits.slice(0, 1).map(c => (
+                            <a
+                              key={c.hash}
+                              href={c.url || `https://github.com/${defaultRepoForTask}/commit/${c.hash}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/20 transition-colors"
+                              title={`${c.message} (Abrir en GitHub)`}
+                            >
+                              <span>{c.hash}</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          ))}
                           <button
                             type="button"
                             onClick={() => openCommitModal(task, null)}
@@ -545,7 +580,7 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                                 ? 'bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border-cyan-500/30 hover:bg-cyan-500/20' 
                                 : 'text-slate-400 border-transparent hover:border-slate-300'
                             }`}
-                            title="Ver o vincular commit de GitHub"
+                            title="Ver commits vinculados o agregar commit de GitHub"
                           >
                             <GitCommit className="w-3.5 h-3.5" />
                             <span className="font-bold">{task.commits_count || 0}</span>
@@ -696,14 +731,18 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
         })}
       </div>
 
-      {/* Commit Linking Modal with Multi-Repo Autonomous Support */}
+      {/* Commit Linking & Inspection Modal with Multi-Repo Autonomous Support */}
       {commitModal.isOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-dark-950/80 backdrop-blur-md animate-fade-in font-sans">
-          <div className="glass-panel w-full max-w-md p-5 sm:p-6 rounded-3xl border border-slate-300 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 animate-scale-up space-y-4">
+          <div className="glass-panel w-full max-w-md p-5 sm:p-6 rounded-3xl border border-slate-300 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 animate-scale-up space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <GitCommit className="w-4 h-4 text-brand-cyan" />
-                <span>Vincular Commit de GitHub</span>
+                <span>
+                  {commitModal.task?.commits?.length > 0 && !commitModal.targetStatus
+                    ? `Commits de Tarea #${commitModal.task?.id}`
+                    : 'Vincular Commit de GitHub'}
+                </span>
               </h3>
               <button
                 onClick={() => setCommitModal({ isOpen: false, task: null, targetStatus: null, commitHash: '', commitMsg: '', selectedRepo: '', loading: false })}
@@ -713,8 +752,45 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
               </button>
             </div>
 
+            {Array.isArray(commitModal.task?.commits) && commitModal.task.commits.length > 0 && (
+              <div className="space-y-2 p-3 rounded-2xl bg-slate-50 dark:bg-dark-950 border border-slate-200 dark:border-slate-800">
+                <span className="text-[11px] font-mono font-bold text-emerald-600 dark:text-emerald-400 block">
+                  Commits vinculados ({commitModal.task.commits.length}):
+                </span>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                  {commitModal.task.commits.map((c) => (
+                    <div
+                      key={c.id || c.hash}
+                      className="p-2 rounded-xl bg-white dark:bg-dark-900 border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-800 dark:text-slate-200 text-[11px] leading-snug break-words">
+                          {c.message}
+                        </p>
+                        <span className="text-[10px] font-mono text-slate-500 block mt-0.5">
+                          @{c.author_name || 'developer'}
+                        </span>
+                      </div>
+                      <a
+                        href={c.url || `https://github.com/${availableRepos[0] || 'edwin-esquivel-ADSO/GitFlow'}/commit/${c.hash}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-mono text-[10px] font-bold hover:bg-cyan-500/20"
+                        title="Abrir commit en GitHub"
+                      >
+                        <span>{c.hash}</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Registra el hash o identificador del commit para asociarlo a la tarea <strong>#{commitModal.task?.id}</strong>. Podrás abrir el commit directamente en GitHub.
+              {commitModal.task?.commits?.length > 0
+                ? <>Agrega otro commit o continúa para mover la tarea <strong>#{commitModal.task?.id}</strong>.</>
+                : <>Registra el hash o identificador del commit para asociarlo a la tarea <strong>#{commitModal.task?.id}</strong>. Podrás abrir el commit directamente en GitHub.</>}
             </p>
 
             <form onSubmit={handleCommitSubmit} className="space-y-3.5">

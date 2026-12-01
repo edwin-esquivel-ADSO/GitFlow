@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { 
   GitCommit, 
@@ -13,19 +14,26 @@ import {
 } from 'lucide-react';
 
 export default function ContributionDashboard({ projectId = 1 }) {
+  const { token } = useAuth();
   const { socket } = useSocket();
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState(null);
 
   const fetchStats = async () => {
     try {
-      const res = await fetch(`/api/projects/${projectId}/dashboard`);
+      setErrorMsg(null);
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch(`/api/projects/${projectId}/dashboard`, { headers });
       const data = await res.json();
-      if (data.success && data.data) {
+      if (res.ok && data.success && data.data) {
         setStats(data.data);
+      } else {
+        setErrorMsg(data.error || 'No se pudo cargar la analítica de la sala.');
       }
     } catch (err) {
       console.error('[Dashboard] Error fetching telemetry stats:', err);
+      setErrorMsg('Error de conexión al cargar analítica.');
     } finally {
       setLoading(false);
     }
@@ -33,7 +41,7 @@ export default function ContributionDashboard({ projectId = 1 }) {
 
   useEffect(() => {
     fetchStats();
-  }, [projectId]);
+  }, [projectId, token]);
 
   useEffect(() => {
     if (!socket) return;
@@ -51,12 +59,29 @@ export default function ContributionDashboard({ projectId = 1 }) {
       socket.off('task_status_changed', handleRefresh);
       socket.off('task_created', handleRefresh);
     };
-  }, [socket]);
+  }, [socket, projectId, token]);
 
-  if (loading || !stats) {
+  if (loading) {
     return (
       <div className="w-full p-8 text-center text-xs text-slate-500 font-mono">
         Cargando analítica de la sala...
+      </div>
+    );
+  }
+
+  if (errorMsg || !stats) {
+    return (
+      <div className="w-full p-6 rounded-2xl border border-rose-500/30 bg-rose-500/10 text-center space-y-2">
+        <p className="text-xs font-mono font-bold text-rose-500">
+          {errorMsg || 'Sin datos de analítica disponibles.'}
+        </p>
+        <button
+          type="button"
+          onClick={fetchStats}
+          className="text-xs font-mono font-semibold px-3 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-slate-800"
+        >
+          Reintentar
+        </button>
       </div>
     );
   }

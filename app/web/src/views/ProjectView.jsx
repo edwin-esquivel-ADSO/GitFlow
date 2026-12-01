@@ -37,7 +37,9 @@ import {
   Github,
   X,
   KeyRound,
-  Lock
+  Lock,
+  Copy,
+  Check
 } from 'lucide-react';
 
 export default function ProjectView() {
@@ -62,6 +64,24 @@ export default function ProjectView() {
   const [newRepoInput, setNewRepoInput] = useState('');
   const [addingRepo, setAddingRepo] = useState(false);
   const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
+  const [telemetryRefreshKey, setTelemetryRefreshKey] = useState(0);
+  const [webhookCopied, setWebhookCopied] = useState(false);
+
+  const webhookUrl =
+    typeof window !== 'undefined' && !window.location.origin.includes('localhost') && !window.location.origin.includes('127.0.0.1')
+      ? `${window.location.origin}/api/webhook/github`
+      : 'https://git-flow-nu.vercel.app/api/webhook/github';
+
+  const handleCopyWebhook = async () => {
+    try {
+      await navigator.clipboard.writeText(webhookUrl);
+      setWebhookCopied(true);
+      showToast('URL de Webhook copiada al portapapeles.', 'success');
+      setTimeout(() => setWebhookCopied(false), 2500);
+    } catch {
+      showToast('Copia manualmente la URL del webhook.', 'info');
+    }
+  };
 
   // Sub-tab in Documents: 'repository' (folders) | 'live-editor' (markdown writer)
   const [docSubTab, setDocSubTab] = useState('repository');
@@ -565,8 +585,8 @@ export default function ProjectView() {
 
           {activeTab === 'telemetry' && (
             <div className="space-y-6">
-              <CommitRollbackManager projectId={projectId} project={project} />
-              <ActivityFeed projectId={projectId} project={project} />
+              <CommitRollbackManager projectId={projectId} project={project} refreshKey={telemetryRefreshKey} />
+              <ActivityFeed projectId={projectId} project={project} onSynced={() => setTelemetryRefreshKey(k => k + 1)} />
             </div>
           )}
 
@@ -624,6 +644,30 @@ export default function ProjectView() {
                   className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-dark-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-brand-cyan font-mono"
                   required
                 />
+              </div>
+
+              {/* GitHub Webhook Endpoint Configuration Guide */}
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-dark-950 border border-slate-200 dark:border-slate-800 space-y-2 text-[11px]">
+                <span className="font-mono font-bold text-cyan-700 dark:text-brand-cyan block">
+                  Webhook en Tiempo Real (GitHub → Settings → Webhooks):
+                </span>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-dark-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-mono text-[10px] truncate">
+                    {webhookUrl}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={handleCopyWebhook}
+                    className="shrink-0 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-mono font-bold flex items-center gap-1 text-[10px]"
+                    title="Copiar Payload URL"
+                  >
+                    {webhookCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{webhookCopied ? 'Copiado' : 'Copiar'}</span>
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed font-mono">
+                  Content-Type: <strong>application/json</strong> • Eventos: <strong>Push</strong> y <strong>Pull requests</strong>.
+                </p>
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">

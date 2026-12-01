@@ -430,14 +430,28 @@ async function query(text, params = []) {
 function executeMockFallback(text, params) {
   const normalized = text.trim().toLowerCase().replace(/\s+/g, ' ');
 
-  // 1. SELECT users BY github_id
+  // 1. SELECT users BY github_id or lower(username)
+  if (normalized.includes('from users') && normalized.includes('lower(username) = lower($1)') && normalized.includes('github_id = $2')) {
+    const user = mockStore.users.find(
+      u => (params[1] && String(u.github_id) === String(params[1])) || u.username.toLowerCase() === String(params[0]).toLowerCase()
+    );
+    return { rows: user ? [user] : [], rowCount: user ? 1 : 0 };
+  }
+
+  if (normalized.includes('from users') && normalized.includes('github_id = $1') && normalized.includes('lower(username) = lower($2)')) {
+    const user = mockStore.users.find(
+      u => String(u.github_id) === String(params[0]) || u.username.toLowerCase() === String(params[1]).toLowerCase()
+    );
+    return { rows: user ? [user] : [], rowCount: user ? 1 : 0 };
+  }
+
   if (normalized.includes('from users where github_id = $1')) {
     const user = mockStore.users.find(u => String(u.github_id) === String(params[0]));
     return { rows: user ? [user] : [], rowCount: user ? 1 : 0 };
   }
 
-  // 1b. SELECT users BY username
-  if (normalized.includes('from users where username = $1')) {
+  // 1b. SELECT users BY username (case-insensitive)
+  if (normalized.includes('from users where username = $1') || normalized.includes('from users where lower(username) = lower($1)')) {
     const user = mockStore.users.find(u => u.username.toLowerCase() === String(params[0]).toLowerCase());
     return { rows: user ? [user] : [], rowCount: user ? 1 : 0 };
   }
@@ -794,14 +808,27 @@ function executeMockFallback(text, params) {
     return { rows: [newDoc], rowCount: 1 };
   }
 
-  // 14. COMMITS
+  // 14. COMMITS (with deduplication on project_id + hash)
   if (normalized.startsWith('insert into commits')) {
+    const projectId = Number(params[0]);
+    const taskId = params[1] ? Number(params[1]) : null;
+    const userId = params[2] ? Number(params[2]) : 1;
+    const hash = params[3];
+    const existing = mockStore.commits.find(
+      c => Number(c.project_id) === projectId && String(c.hash).toLowerCase() === String(hash).toLowerCase()
+    );
+    if (existing && normalized.includes('on conflict')) {
+      if (taskId) existing.task_id = taskId;
+      if (userId) existing.user_id = userId;
+      if (params[4]) existing.message = params[4];
+      return { rows: [existing], rowCount: 1 };
+    }
     const newCommit = {
       id: mockStore.commits.length + 1,
-      project_id: Number(params[0]),
-      task_id: params[1] ? Number(params[1]) : null,
-      user_id: params[2] ? Number(params[2]) : 1,
-      hash: params[3],
+      project_id: projectId,
+      task_id: taskId,
+      user_id: userId,
+      hash,
       message: params[4],
       author_name: params[5] || 'developer',
       url: params[6] || '',

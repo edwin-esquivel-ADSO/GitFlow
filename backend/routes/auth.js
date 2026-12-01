@@ -81,10 +81,10 @@ router.get('/github/callback', async (req, res) => {
 
     const ghUser = userProfileResponse.data;
     const githubId = String(ghUser.id);
-    const username = ghUser.login;
-    const name = ghUser.name || ghUser.login;
+    const username = String(ghUser.login || '').trim();
+    const name = String(ghUser.name || ghUser.login || '').trim();
     const avatarUrl = ghUser.avatar_url;
-    let email = ghUser.email;
+    let email = ghUser.email ? String(ghUser.email).trim().toLowerCase() : null;
 
     // Optional: If email is private, fetch primary email
     if (!email) {
@@ -96,34 +96,46 @@ router.get('/github/callback', async (req, res) => {
           }
         });
         const primary = emailsResponse.data.find(e => e.primary);
-        if (primary) email = primary.email;
+        if (primary && primary.email) email = String(primary.email).trim().toLowerCase();
       } catch (e) {
         console.warn('[OAuth] Could not fetch private email:', e.message);
       }
     }
 
-    // C) Upsert user in Neon DB using Prepared Statements
-    const checkUserQuery = 'SELECT id, github_id, username, name, avatar_url, email FROM users WHERE github_id = $1';
-    const checkResult = await db.query(checkUserQuery, [githubId]);
+    // C) Upsert user in Neon DB using Prepared Statements (preventing case-sensitive duplicates)
+    const checkUserQuery = `
+      SELECT id, github_id, username, name, avatar_url, custom_avatar, email
+      FROM users
+      WHERE github_id = $1 OR LOWER(username) = LOWER($2)
+      ORDER BY (github_id = $1) DESC, id ASC
+      LIMIT 1
+    `;
+    const checkResult = await db.query(checkUserQuery, [githubId, username]);
 
     let user;
 
     if (checkResult.rows.length > 0) {
-      // Update existing user with latest GitHub profile details
+      const existingUser = checkResult.rows[0];
+      // Update existing user with latest GitHub profile details and canonical numeric github_id
       const updateUserQuery = `
         UPDATE users 
-        SET username = $2, name = $3, avatar_url = $4, email = $5, updated_at = CURRENT_TIMESTAMP 
-        WHERE github_id = $1 
-        RETURNING id, github_id, username, name, avatar_url, email
+        SET github_id = $2, username = $3, name = COALESCE(NULLIF(TRIM(name), ''), $4), avatar_url = $5, email = COALESCE($6, email), updated_at = CURRENT_TIMESTAMP 
+        WHERE id = $1 
+        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email
       `;
-      const updateResult = await db.query(updateUserQuery, [githubId, username, name, avatarUrl, email]);
+      const updateResult = await db.query(updateUserQuery, [existingUser.id, githubId, username, name, avatarUrl, email]);
       user = updateResult.rows[0];
     } else {
       // Insert new user
       const insertUserQuery = `
         INSERT INTO users (github_id, username, name, avatar_url, email) 
         VALUES ($1, $2, $3, $4, $5) 
-        RETURNING id, github_id, username, name, avatar_url, email
+        ON CONFLICT (github_id) DO UPDATE
+        SET username = EXCLUDED.username,
+            avatar_url = EXCLUDED.avatar_url,
+            email = COALESCE(EXCLUDED.email, users.email),
+            updated_at = CURRENT_TIMESTAMP
+        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email
       `;
       const insertResult = await db.query(insertUserQuery, [githubId, username, name, avatarUrl, email]);
       user = insertResult.rows[0];
@@ -138,7 +150,7 @@ router.get('/github/callback', async (req, res) => {
       github_id: user.github_id,
       username: user.username,
       name: user.name,
-      avatar_url: user.avatar_url,
+      avatar_url: user.custom_avatar || user.avatar_url,
       email: user.email
     };
 
@@ -158,16 +170,20 @@ router.get('/github/callback', async (req, res) => {
  */
 router.get('/me', authenticateToken, async (req, res) => {
   try {
-    const userQuery = 'SELECT id, github_id, username, name, avatar_url, email, created_at FROM users WHERE id = $1';
+    const userQuery = 'SELECT id, github_id, username, name, avatar_url, custom_avatar, email, bio, created_at FROM users WHERE id = $1';
     const result = await db.query(userQuery, [req.user.id]);
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Usuario no encontrado.' });
     }
 
+    const row = result.rows[0];
     res.json({
       success: true,
-      user: result.rows[0]
+      user: {
+        ...row,
+        avatar_url: row.custom_avatar || row.avatar_url
+      }
     });
   } catch (error) {
     console.error('[Auth Profile Error]:', error.message);
@@ -200,6 +216,8 @@ router.post('/demo-login', async (req, res) => {
     }
 
     // Fetch real GitHub public profile and verify account existence
+    let ghNumericId = null;
+    let ghLogin = cleanUsername;
     let ghAvatar = null;
     let ghName = null;
     let ghBio = null;
@@ -209,6 +227,8 @@ router.post('/demo-login', async (req, res) => {
         timeout: 4000
       });
       if (ghRes.data) {
+        ghNumericId = ghRes.data.id ? String(ghRes.data.id) : null;
+        ghLogin = ghRes.data.login || cleanUsername;
         ghAvatar = ghRes.data.avatar_url;
         ghName = ghRes.data.name;
         ghBio = ghRes.data.bio;
@@ -227,8 +247,14 @@ router.post('/demo-login', async (req, res) => {
     const resolvedAvatar = customAvatar || ghAvatar || `https://api.dicebear.com/7.x/identicon/svg?seed=${cleanUsername}`;
     const resolvedBio = ghBio || 'Desarrollador en GitFlow';
 
-    // Look for user in db
-    let userResult = await db.query('SELECT * FROM users WHERE username = $1', [cleanUsername]);
+    // Look for user in db (case-insensitive username OR real GitHub numeric ID)
+    let userResult = await db.query(
+      `SELECT * FROM users
+       WHERE LOWER(username) = LOWER($1) OR ($2::text IS NOT NULL AND github_id = $2)
+       ORDER BY ($2::text IS NOT NULL AND github_id = $2) DESC, id ASC
+       LIMIT 1`,
+      [cleanUsername, ghNumericId]
+    );
 
     let user;
     let isNewUser = false;
@@ -238,11 +264,15 @@ router.post('/demo-login', async (req, res) => {
       const insertQuery = `
         INSERT INTO users (github_id, username, name, avatar_url, email, bio)
         VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING id, github_id, username, name, avatar_url, email, bio
+        ON CONFLICT (github_id) DO UPDATE
+        SET email = COALESCE(EXCLUDED.email, users.email),
+            avatar_url = COALESCE(EXCLUDED.avatar_url, users.avatar_url),
+            updated_at = CURRENT_TIMESTAMP
+        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, bio
       `;
       const insertRes = await db.query(insertQuery, [
-        'gh_' + cleanUsername,
-        cleanUsername,
+        ghNumericId || ('gh_' + cleanUsername),
+        ghLogin,
         resolvedName,
         resolvedAvatar,
         cleanEmail,
@@ -251,16 +281,20 @@ router.post('/demo-login', async (req, res) => {
       user = insertRes.rows[0];
     } else {
       user = userResult.rows[0];
-      // Update with latest provided name and verified email
+      // Update with latest provided name, canonical numeric github_id if missing, and verified email
       const updateFields = [];
       const updateValues = [];
       let idx = 1;
 
+      if (ghNumericId && (String(user.github_id || '').startsWith('gh_') || String(user.github_id || '').startsWith('demo_'))) {
+        updateFields.push(`github_id = $${idx++}`);
+        updateValues.push(ghNumericId);
+      }
       if (customName && customName.trim() !== user.name) {
         updateFields.push(`name = $${idx++}`);
         updateValues.push(customName.trim());
       }
-      if (cleanEmail !== user.email) {
+      if (cleanEmail !== (user.email || '').toLowerCase()) {
         updateFields.push(`email = $${idx++}`);
         updateValues.push(cleanEmail);
       }
@@ -271,7 +305,7 @@ router.post('/demo-login', async (req, res) => {
 
       if (updateFields.length > 0) {
         updateValues.push(user.id);
-        const updateQuery = `UPDATE users SET ${updateFields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${idx} RETURNING id, github_id, username, name, avatar_url, email, bio`;
+        const updateQuery = `UPDATE users SET ${updateFields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${idx} RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, bio`;
         const updateRes = await db.query(updateQuery, updateValues);
         if (updateRes.rows.length > 0) user = updateRes.rows[0];
       }

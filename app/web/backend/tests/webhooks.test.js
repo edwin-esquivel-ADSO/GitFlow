@@ -2,21 +2,14 @@ const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
 
-test('Webhooks: Extracts task IDs from commit messages using regex', () => {
-  const commitMessage1 = 'feat: implementar login con github #1';
-  const commitMessage2 = 'fix: corregir contraste en live editor #4 #7';
-  const commitMessage3 = 'docs: actualizar readme sin tareas referenciadas';
+test('Webhooks: Extracts task IDs from commit messages using regex while ignoring PR numbers', () => {
+  const { extractTaskIds } = require('../services/githubSync');
 
-  const regex = /#(\d+)/g;
-
-  const matches1 = [...commitMessage1.matchAll(regex)].map(m => parseInt(m[1], 10));
-  assert.deepStrictEqual(matches1, [1]);
-
-  const matches2 = [...commitMessage2.matchAll(regex)].map(m => parseInt(m[1], 10));
-  assert.deepStrictEqual(matches2, [4, 7]);
-
-  const matches3 = [...commitMessage3.matchAll(regex)].map(m => parseInt(m[1], 10));
-  assert.deepStrictEqual(matches3, []);
+  assert.deepStrictEqual(extractTaskIds('feat: implementar login con github #1'), [1]);
+  assert.deepStrictEqual(extractTaskIds('fix: corregir contraste en live editor #4 #7'), [4, 7]);
+  assert.deepStrictEqual(extractTaskIds('docs: actualizar readme sin tareas referenciadas'), []);
+  assert.deepStrictEqual(extractTaskIds('Merge pull request #2 from edwin-esquivel-ADSO/feature/modulo-b-ui'), []);
+  assert.deepStrictEqual(extractTaskIds('Merge pull request #2: feat(b1): componentes base (#18)'), [18]);
 });
 
 test('Webhooks: HMAC-SHA256 signature generation and verification', () => {

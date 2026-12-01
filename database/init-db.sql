@@ -30,6 +30,7 @@ CREATE TABLE users (
 
 CREATE INDEX idx_users_github_id ON users(github_id);
 CREATE INDEX idx_users_username ON users(username);
+CREATE UNIQUE INDEX idx_users_username_lower ON users(LOWER(username));
 
 -- -----------------------------------------------------------------------------
 -- 2. PROJECTS TABLE (SALAS)
@@ -107,6 +108,7 @@ CREATE TABLE commits (
     message TEXT NOT NULL,
     author_name VARCHAR(100) NOT NULL,
     url TEXT,
+    is_faulty BOOLEAN DEFAULT FALSE,
     timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -114,6 +116,7 @@ CREATE INDEX idx_commits_task_id ON commits(task_id);
 CREATE INDEX idx_commits_project_id ON commits(project_id);
 CREATE INDEX idx_commits_user_id ON commits(user_id);
 CREATE INDEX idx_commits_hash ON commits(hash);
+CREATE UNIQUE INDEX idx_commits_project_hash ON commits(project_id, hash);
 
 -- -----------------------------------------------------------------------------
 -- 6. PROJECT DOCUMENTS TABLE (CARPETAS & ARCHIVOS)

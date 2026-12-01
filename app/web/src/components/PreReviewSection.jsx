@@ -20,7 +20,8 @@ import {
   Check, 
   FileText,
   Layers,
-  Sparkles
+  Sparkles,
+  ExternalLink
 } from 'lucide-react';
 
 export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSwitchToHistory }) {
@@ -392,11 +393,35 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
                   )}
                 </div>
 
-                {/* Linked Commits telemetry indicator if present */}
-                {task.commits_count > 0 && (
-                  <div className="mb-3 flex items-center gap-2 text-xs font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-xl border border-emerald-500/20 w-fit">
-                    <GitCommit className="w-3.5 h-3.5" />
-                    <span>{task.commits_count} commit(s) vinculados a esta tarea</span>
+                {/* Linked Commits telemetry indicator with direct GitHub links */}
+                {(task.commits_count > 0 || (Array.isArray(task.commits) && task.commits.length > 0)) && (
+                  <div className="mb-3 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 space-y-2">
+                    <div className="flex items-center gap-2 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                      <GitCommit className="w-3.5 h-3.5" />
+                      <span>{task.commits?.length || task.commits_count} commit(s) vinculados a esta tarea</span>
+                    </div>
+                    {Array.isArray(task.commits) && task.commits.length > 0 && (
+                      <div className="space-y-1.5">
+                        {task.commits.map(c => (
+                          <div key={c.id || c.hash} className="flex items-center justify-between gap-2 text-xs bg-white/70 dark:bg-dark-950/70 px-2.5 py-1.5 rounded-xl border border-emerald-500/20">
+                            <div className="min-w-0 truncate">
+                              <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{c.message}</span>
+                              <span className="text-[10px] font-mono text-slate-500 ml-2">@{c.author_name || 'dev'}</span>
+                            </div>
+                            <a
+                              href={c.url || '#'}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-mono text-[10px] font-bold hover:bg-cyan-500/20"
+                              title="Ver commit en GitHub"
+                            >
+                              <span>{c.hash}</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
