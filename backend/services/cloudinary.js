@@ -1,10 +1,15 @@
 const cloudinary = require('cloudinary').v2;
 const path = require('path');
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
+const dotenv = require('dotenv');
 
-// Configure Cloudinary with environment variables
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+if (!process.env.CLOUDINARY_CLOUD_NAME) {
+  dotenv.config({ path: path.resolve(__dirname, '../../../../.env') });
+}
+
+// Configure Cloudinary strictly from environment variables
 cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME || 'akq70e4u',
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME || '',
   api_key: process.env.CLOUDINARY_API_KEY || '',
   api_secret: process.env.CLOUDINARY_API_SECRET || '',
   secure: true
@@ -59,7 +64,7 @@ function getCloudinaryStatus() {
 
   return {
     configured: isConfigured,
-    cloud_name: process.env.CLOUDINARY_CLOUD_NAME || 'akq70e4u',
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME || null,
     service: 'Cloudinary Media Asset Manager',
     environment: process.env.NODE_ENV || 'development'
   };

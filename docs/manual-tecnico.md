@@ -137,8 +137,8 @@ GitFlow integra el SDK oficial de **Cloudinary** para el almacenamiento y entreg
 
 - **Credenciales en `.env`**:
   - `CLOUDINARY_URL`: Cadena oficial de aprovisionamiento de Cloudinary.
-  - `CLOUDINARY_CLOUD_NAME`: `akq70e4u`
-  - `CLOUDINARY_API_KEY`: `REDACTED`
+  - `CLOUDINARY_CLOUD_NAME`: configurado vía variable de entorno.
+  - `CLOUDINARY_API_KEY`: configurado vía variable de entorno.
   - `CLOUDINARY_API_SECRET`: Clave privada protegida en backend.
 - **Servicio Backend (`backend/services/cloudinary.js`)**:
   - `uploadToCloudinary(file, options)`: Sube imágenes en base64 DataURI o URLs remotas.

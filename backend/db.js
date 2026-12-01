@@ -1,7 +1,12 @@
 const { Pool } = require('pg');
 const crypto = require('crypto');
 const path = require('path');
-require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+const dotenv = require('dotenv');
+
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+if (!process.env.NEON_DB_URL && !process.env.DATABASE_URL) {
+  dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
+}
 
 const connectionString = process.env.NEON_DB_URL || process.env.DATABASE_URL || '';
 
