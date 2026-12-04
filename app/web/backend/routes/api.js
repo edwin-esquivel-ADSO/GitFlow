@@ -551,8 +551,8 @@ router.get('/projects/:id/tasks', optionalToken, async (req, res) => {
     let tasksQuery;
     let params;
 
-    if (scope === 'personal' && userId && !isOwner) {
-      // Personal scope request: regular member sees personal tasks only
+    if (scope === 'personal' && userId) {
+      // Personal scope request: strictly filter by logged-in assignee (or unassigned created by user)
       tasksQuery = `
         SELECT t.id, t.project_id, t.title, t.description, t.instructions, t.completion_notes,
                t.status, t.priority, t.assigned_to_user_id, t.created_by_user_id,
@@ -564,7 +564,7 @@ router.get('/projects/:id/tasks', optionalToken, async (req, res) => {
         FROM tasks t
         LEFT JOIN users u ON u.id = t.assigned_to_user_id
         LEFT JOIN commits c ON c.task_id = t.id
-        WHERE t.project_id = $1 AND (t.assigned_to_user_id = $2 OR t.created_by_user_id = $2)
+        WHERE t.project_id = $1 AND (t.assigned_to_user_id = $2 OR (t.assigned_to_user_id IS NULL AND t.created_by_user_id = $2))
         GROUP BY t.id, u.username, u.name, u.custom_avatar, u.avatar_url
         ORDER BY t.id ASC
       `;

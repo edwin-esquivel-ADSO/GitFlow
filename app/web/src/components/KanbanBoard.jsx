@@ -54,8 +54,9 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
   const [newAssignedUser, setNewAssignedUser] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Instructions interactive collapsible and editing states
+  // Instructions & QA returns collapsible and editing states
   const [expandedInstructions, setExpandedInstructions] = useState({});
+  const [expandedQaReturns, setExpandedQaReturns] = useState({});
   const [editingInstructionsTask, setEditingInstructionsTask] = useState(null);
 
   // Commit linking modal state
@@ -367,16 +368,23 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
     }
   };
 
-  // Robust My Task matcher by ID, lowercase username, and user name
+  // Robust My Task matcher strictly against the currently logged-in user
   const isMyTask = (t) => {
     if (!user) return false;
     const uid = Number(user.id);
-    const matchId = (t.assigned_to_user_id && Number(t.assigned_to_user_id) === uid) ||
-                    (t.created_by_user_id && Number(t.created_by_user_id) === uid);
-    const matchUsername = (t.assigned_username && user.username && t.assigned_username.toLowerCase() === user.username.toLowerCase()) ||
-                          (t.assigned_user?.username && user.username && t.assigned_user.username.toLowerCase() === user.username.toLowerCase());
-    const matchName = t.assigned_name && user.name && (t.assigned_name.toLowerCase() === user.name.toLowerCase());
-    return Boolean(matchId || matchUsername || matchName);
+    const myUsername = user.username ? String(user.username).trim().toLowerCase() : '';
+    const assignedId = t.assigned_to_user_id ? Number(t.assigned_to_user_id) : null;
+    const assignedUsername = (t.assigned_username || t.assigned_user?.username || '').trim().toLowerCase();
+
+    // If the task already has an assignee, only match when that assignee IS the logged-in user
+    if (assignedId || assignedUsername) {
+      const matchId = Boolean(assignedId && uid && assignedId === uid);
+      const matchUsername = Boolean(assignedUsername && myUsername && assignedUsername === myUsername);
+      return matchId || matchUsername;
+    }
+
+    // If completely unassigned, include if created by the logged-in user
+    return Boolean(t.created_by_user_id && uid && Number(t.created_by_user_id) === uid);
   };
 
   // Filter tasks based on viewScope and filterUser
@@ -385,7 +393,7 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
       if (!isMyTask(t)) return false;
     }
     if (filterUser !== 'ALL') {
-      const matchFilterId = String(t.assigned_to_user_id) === String(filterUser);
+      const matchFilterId = t.assigned_to_user_id && String(t.assigned_to_user_id) === String(filterUser);
       const matchFilterUsername = t.assigned_username && String(t.assigned_username).toLowerCase() === String(filterUser).toLowerCase();
       if (!matchFilterId && !matchFilterUsername) return false;
     }
@@ -404,7 +412,11 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
         <div className="flex items-center gap-2">
           <div className="flex p-1 rounded-xl bg-slate-100 dark:bg-dark-900 border border-slate-200 dark:border-slate-800 text-xs">
             <button
-              onClick={() => setViewScope('ALL')}
+              type="button"
+              onClick={() => {
+                setViewScope('ALL');
+                setFilterUser('ALL');
+              }}
               className={`px-3 py-1.5 rounded-lg font-mono font-medium transition-colors ${
                 viewScope === 'ALL'
                   ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold'
@@ -414,7 +426,11 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
               Todo el Equipo ({tasks.length})
             </button>
             <button
-              onClick={() => setViewScope('MY_TASKS')}
+              type="button"
+              onClick={() => {
+                setViewScope('MY_TASKS');
+                setFilterUser('ALL');
+              }}
               className={`px-3 py-1.5 rounded-lg font-mono font-medium transition-colors ${
                 viewScope === 'MY_TASKS'
                   ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs font-bold'
@@ -433,7 +449,11 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
               <Filter className="w-3.5 h-3.5 text-slate-400" />
               <select
                 value={filterUser}
-                onChange={(e) => setFilterUser(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFilterUser(val);
+                  if (val !== 'ALL') setViewScope('ALL');
+                }}
                 className="text-xs px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-dark-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 focus:outline-none focus:border-brand-cyan font-mono"
               >
                 <option value="ALL">Todos los asignados</option>
@@ -518,37 +538,56 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                         </p>
                       )}
 
-                      {/* Active QA Return Banner (Highlighted separate section for corrections) */}
+                      {/* Active QA Return Banner (Collapsible section for corrections) */}
                       {task.status !== 'DONE' && (task.has_active_qa_return || (task.status === 'IN_PROGRESS' && task.latest_qa_return)) && (
-                        <div className="mt-2.5 p-2.5 rounded-xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/40 space-y-1.5 text-[11px]">
-                          <div className="flex items-center justify-between gap-1 text-amber-800 dark:text-amber-300 font-mono font-bold flex-wrap">
-                            <span>
-                              ↺ Devuelta desde QA por {task.latest_qa_return?.actor_username ? `@${task.latest_qa_return.actor_username}` : 'Revisor QA'}
-                            </span>
-                            {task.latest_qa_return?.created_at && (
-                              <span className="text-[10px] font-normal opacity-80">
-                                {new Date(task.latest_qa_return.created_at).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' })}
-                                {task.latest_qa_return?.commit_hash ? ` · ${task.latest_qa_return.commit_hash}` : ''}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-slate-800 dark:text-amber-100 leading-relaxed font-sans whitespace-pre-line break-words">
-                            {task.latest_qa_return?.content || task.completion_notes}
-                          </p>
+                        <div className="mt-2.5 rounded-xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/40 overflow-hidden text-[11px]">
                           <button
                             type="button"
-                            onClick={() => setEditingInstructionsTask({
-                              id: task.id,
-                              title: task.title,
-                              currentRound: task.current_round || 2,
-                              qaEvents: task.qa_events || [],
-                              existingInstructions: task.instructions || '',
-                              newNote: ''
-                            })}
-                            className="w-full py-1 px-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-900 dark:text-amber-200 border border-amber-500/40 font-mono font-bold text-[10px] text-center transition-colors"
+                            onClick={() => setExpandedQaReturns(prev => ({ ...prev, [task.id]: !prev[task.id] }))}
+                            className="w-full flex items-center justify-between gap-2 p-2 px-2.5 text-left text-amber-800 dark:text-amber-300 font-mono font-bold hover:bg-amber-500/15 transition-colors"
                           >
-                            + Añadir nueva instrucción de corrección (Ronda #{task.current_round || 2})
+                            <span className="truncate">
+                              ↺ Devuelta desde QA · Ronda #{task.current_round || 2}
+                            </span>
+                            <span className="flex items-center gap-1.5 shrink-0 text-[10px] font-normal">
+                              {task.latest_qa_return?.commit_hash && (
+                                <span className="opacity-80">{task.latest_qa_return.commit_hash}</span>
+                              )}
+                              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${expandedQaReturns[task.id] ? 'rotate-180' : ''}`} />
+                            </span>
                           </button>
+
+                          {expandedQaReturns[task.id] && (
+                            <div className="px-2.5 pb-2.5 pt-1.5 border-t border-amber-500/25 space-y-2 animate-fade-in">
+                              <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-amber-800/90 dark:text-amber-300/90">
+                                <span>
+                                  Por {task.latest_qa_return?.actor_username ? `@${task.latest_qa_return.actor_username}` : 'Revisor QA'}
+                                </span>
+                                {task.latest_qa_return?.created_at && (
+                                  <span className="opacity-80">
+                                    {new Date(task.latest_qa_return.created_at).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' })}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-slate-800 dark:text-amber-100 leading-relaxed font-sans whitespace-pre-line break-words max-h-40 overflow-y-auto pr-1">
+                                {task.latest_qa_return?.content || task.completion_notes}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setEditingInstructionsTask({
+                                  id: task.id,
+                                  title: task.title,
+                                  currentRound: task.current_round || 2,
+                                  qaEvents: task.qa_events || [],
+                                  existingInstructions: task.instructions || '',
+                                  newNote: ''
+                                })}
+                                className="w-full py-1.5 px-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-900 dark:text-amber-200 border border-amber-500/40 font-mono font-bold text-[10px] text-center transition-colors"
+                              >
+                                + Añadir nueva instrucción de corrección (Ronda #{task.current_round || 2})
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
 

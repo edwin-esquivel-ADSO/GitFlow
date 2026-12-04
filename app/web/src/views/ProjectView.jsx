@@ -820,12 +820,12 @@ export default function ProjectView() {
                           alt={member.username}
                           className="w-10 h-10 rounded-full border border-slate-300 dark:border-slate-700 object-cover"
                         />
-                        <span 
-                          className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white dark:border-dark-950 ${
-                            isOnline ? 'bg-emerald-500' : 'bg-slate-400'
-                          }`}
-                          title={isOnline ? 'En línea en este momento' : 'Desconectado'}
-                        />
+                        {isOnline && (
+                          <span
+                            className="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white dark:border-dark-950 bg-emerald-500"
+                            title="En línea en este momento"
+                          />
+                        )}
                       </div>
 
                       <div className="truncate">
@@ -843,7 +843,7 @@ export default function ProjectView() {
                       </div>
                     </div>
 
-                    <div className="shrink-0 flex flex-col items-end gap-1">
+                    <div className="shrink-0 flex items-center">
                       {isLeader ? (
                         <span className="px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 text-[11px] font-mono font-bold flex items-center gap-1">
                           <span>👑</span>
@@ -855,10 +855,6 @@ export default function ProjectView() {
                           <span>Miembro</span>
                         </span>
                       )}
-                      
-                      <span className={`text-[10px] font-mono font-semibold ${isOnline ? 'text-emerald-500' : 'text-slate-400'}`}>
-                        {isOnline ? '● En línea' : '○ Desconectado'}
-                      </span>
                     </div>
                   </div>
                 );

@@ -21,7 +21,7 @@ export default function MobileTopBar({ projectName = 'GitFlow', onOpenRoomsModal
         
         <button
           onClick={onOpenRoomsModal}
-          className="text-left max-w-[120px] sm:max-w-[160px]"
+          className="text-left max-w-[100px] sm:max-w-[160px]"
           title="Cambiar de sala"
         >
           <span className="text-xs font-bold text-slate-900 dark:text-white truncate block">
@@ -41,7 +41,7 @@ export default function MobileTopBar({ projectName = 'GitFlow', onOpenRoomsModal
           title="Ver todas las salas"
         >
           <LayoutGrid className="w-3.5 h-3.5 text-cyan-600 dark:text-brand-cyan" />
-          <span className="hidden xs:inline">Salas</span>
+          <span>Salas</span>
         </Link>
 
         <button

@@ -1,13 +1,12 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { LayoutGrid, Layers, FileText, Archive, User, ShieldCheck } from 'lucide-react';
+import { BarChart3, Layers, FileText, Archive, User, ShieldCheck } from 'lucide-react';
 
 export default function MobileBottomNav({ projectId, onSimulatePush }) {
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
   const currentTab = searchParams.get('tab') || 'kanban';
 
-  const isDashboardActive = location.pathname === '/dashboard';
   const isProfileActive = location.pathname.startsWith('/profile');
   const isProjectActive = location.pathname.startsWith('/projects');
 
@@ -16,18 +15,18 @@ export default function MobileBottomNav({ projectId, onSimulatePush }) {
   return (
     <nav className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-white/95 dark:bg-dark-950/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800/90 px-1 sm:px-2 py-1.5 flex items-center justify-around shadow-2xl safe-area-pb">
       
-      {/* 1. Salas / Panel General (Hub) */}
+      {/* 1. Analítica de Sala */}
       <Link
-        to="/dashboard"
+        to={getPath('analytics')}
         className={`flex flex-col items-center gap-0.5 py-1 px-1.5 rounded-xl transition-all min-w-0 ${
-          isDashboardActive
+          isProjectActive && currentTab === 'analytics'
             ? 'text-cyan-600 dark:text-brand-cyan font-bold scale-105'
             : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
         }`}
-        title="Panel General de Salas"
+        title="Analítica de Sala"
       >
-        <LayoutGrid className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-        <span className="text-[9px] sm:text-[10px] font-semibold tracking-tight truncate">Salas</span>
+        <BarChart3 className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+        <span className="text-[9px] sm:text-[10px] font-semibold tracking-tight truncate">Analítica</span>
       </Link>
 
       {/* 2. Tablero Ágil */}
