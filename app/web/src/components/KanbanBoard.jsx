@@ -174,7 +174,8 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
   // Move status handler
   const handleMoveStatus = async (taskId, nextStatus) => {
     try {
-      setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: nextStatus } : t));
+      const currentTask = tasks.find(t => t.id === taskId);
+      const latestCommitHash = currentTask?.commits?.[0]?.hash || null;
 
       const res = await fetch(`/api/tasks/${taskId}/status`, {
         method: 'PATCH',
@@ -184,11 +185,19 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
         },
         body: JSON.stringify({ 
           status: nextStatus,
+          commit_hash: latestCommitHash,
           completion_notes: nextStatus === 'DONE' ? 'Completada desde el Tablero Ágil.' : null
         })
       });
 
-      if (res.ok) {
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (data.task) {
+          setTasks(prev => prev.map(t => t.id === taskId ? { ...t, ...data.task } : t));
+        } else {
+          setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: nextStatus } : t));
+        }
+
         if (nextStatus === 'DONE') {
           showToast('Tarea marcada como Terminada. Ya aparece en la columna Terminada y en el Historial.', 'success');
         } else if (nextStatus === 'REVIEW') {
@@ -197,10 +206,12 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
           showToast(`Estado de la tarea actualizado a "${nextStatus}".`, 'info');
         }
       } else {
+        showToast(data.error || 'No se pudo actualizar el estado de la tarea.', 'error');
         loadTasks();
       }
     } catch (err) {
       console.error('Error updating status:', err);
+      showToast('Error de conexión al cambiar estado.', 'error');
       loadTasks();
     }
   };
@@ -307,10 +318,10 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
     }
   };
 
-  // Save edited instructions
+  // Save appended instructions (never overwrites prior rounds)
   const handleSaveInstructions = async (e) => {
     e.preventDefault();
-    if (!editingInstructionsTask) return;
+    if (!editingInstructionsTask || !editingInstructionsTask.newNote?.trim()) return;
 
     try {
       const res = await fetch(`/api/tasks/${editingInstructionsTask.id}/instructions`, {
@@ -320,7 +331,8 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
           'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({
-          instructions: editingInstructionsTask.instructions
+          instructions: editingInstructionsTask.newNote.trim(),
+          mode: 'append'
         })
       });
 
@@ -328,11 +340,11 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
       if (res.ok && data.success) {
         setTasks(prev => prev.map(t => 
           t.id === editingInstructionsTask.id 
-            ? { ...t, instructions: editingInstructionsTask.instructions } 
+            ? { ...t, ...(data.task || {}) } 
             : t
         ));
         setEditingInstructionsTask(null);
-        showToast('Instrucciones actualizadas correctamente.', 'success');
+        showToast(data.message || 'Instrucción agregada conservando rondas anteriores.', 'success');
       } else {
         showToast(data.error || 'Error al guardar las instrucciones.', 'error');
       }
@@ -473,11 +485,24 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                       key={task.id}
                       className="p-3.5 rounded-2xl glass-card transition-all hover:shadow-lg group relative border border-slate-200 dark:border-slate-800"
                     >
-                      {/* Top: ID & Priority */}
-                      <div className="flex items-center justify-between gap-2 mb-2">
-                        <span className="text-[11px] font-mono font-bold text-brand-cyan px-2 py-0.5 rounded bg-brand-cyan/10 border border-brand-cyan/25">
-                          #{task.id}
-                        </span>
+                      {/* Top: ID, QA Return Badge & Priority */}
+                      <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-mono font-bold text-brand-cyan px-2 py-0.5 rounded bg-brand-cyan/10 border border-brand-cyan/25">
+                            #{task.id}
+                          </span>
+                          {task.qa_returns_count > 0 && (
+                            <span
+                              className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 flex items-center gap-1"
+                              title={task.latest_qa_return?.actor_username ? `Devuelta por @${task.latest_qa_return.actor_username}` : 'Devuelta desde QA'}
+                            >
+                              <span>↺ {task.qa_returns_count} devuelta QA</span>
+                              {task.latest_qa_return?.actor_username && (
+                                <span className="opacity-80">(@{task.latest_qa_return.actor_username})</span>
+                              )}
+                            </span>
+                          )}
+                        </div>
                         {getPriorityBadge(task.priority)}
                       </div>
 
@@ -493,7 +518,41 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                         </p>
                       )}
 
-                      {/* Step-by-step Instructions Accordion Button */}
+                      {/* Active QA Return Banner (Highlighted separate section for corrections) */}
+                      {task.status !== 'DONE' && (task.has_active_qa_return || (task.status === 'IN_PROGRESS' && task.latest_qa_return)) && (
+                        <div className="mt-2.5 p-2.5 rounded-xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/40 space-y-1.5 text-[11px]">
+                          <div className="flex items-center justify-between gap-1 text-amber-800 dark:text-amber-300 font-mono font-bold flex-wrap">
+                            <span>
+                              ↺ Devuelta desde QA por {task.latest_qa_return?.actor_username ? `@${task.latest_qa_return.actor_username}` : 'Revisor QA'}
+                            </span>
+                            {task.latest_qa_return?.created_at && (
+                              <span className="text-[10px] font-normal opacity-80">
+                                {new Date(task.latest_qa_return.created_at).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' })}
+                                {task.latest_qa_return?.commit_hash ? ` · ${task.latest_qa_return.commit_hash}` : ''}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-slate-800 dark:text-amber-100 leading-relaxed font-sans whitespace-pre-line break-words">
+                            {task.latest_qa_return?.content || task.completion_notes}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setEditingInstructionsTask({
+                              id: task.id,
+                              title: task.title,
+                              currentRound: task.current_round || 2,
+                              qaEvents: task.qa_events || [],
+                              existingInstructions: task.instructions || '',
+                              newNote: ''
+                            })}
+                            className="w-full py-1 px-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-900 dark:text-amber-200 border border-amber-500/40 font-mono font-bold text-[10px] text-center transition-colors"
+                          >
+                            + Añadir nueva instrucción de corrección (Ronda #{task.current_round || 2})
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Read-only Past Instructions & Rounds Accordion */}
                       <div className="mt-2.5">
                         <button
                           type="button"
@@ -502,15 +561,54 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                         >
                           <span className="flex items-center gap-1.5 truncate font-semibold">
                             <ListChecks className="w-3.5 h-3.5 text-cyan-600 dark:text-brand-cyan" />
-                            {task.instructions ? 'Ver instrucciones' : '+ Añadir instrucciones'}
+                            {task.qa_returns_count > 0
+                              ? `📜 Instrucciones y Rondas Pasadas (${task.qa_events?.length || 1})`
+                              : task.instructions
+                              ? 'Ver instrucciones'
+                              : '+ Añadir instrucciones'}
                           </span>
                           <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${expandedInstructions[task.id] ? 'rotate-180' : ''}`} />
                         </button>
 
-                        {/* Collapsible content */}
+                        {/* Collapsible read-only round history */}
                         {expandedInstructions[task.id] && (
                           <div className="mt-2 p-2.5 rounded-xl bg-slate-50 dark:bg-dark-950 border border-slate-200 dark:border-slate-800 space-y-2 animate-fade-in text-xs font-sans">
-                            {task.instructions ? (
+                            {Array.isArray(task.qa_events) && task.qa_events.length > 0 ? (
+                              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                                {task.qa_events.map((ev) => (
+                                  <div
+                                    key={ev.id}
+                                    className={`p-2 rounded-lg border text-[11px] space-y-1 ${
+                                      ev.event_type === 'QA_RETURNED'
+                                        ? 'bg-amber-500/10 border-amber-500/30'
+                                        : ev.event_type === 'QA_APPROVED'
+                                        ? 'bg-emerald-500/10 border-emerald-500/30'
+                                        : 'bg-white dark:bg-dark-900 border-slate-200 dark:border-slate-800'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1 font-mono text-[10px]">
+                                      <span className="font-bold text-cyan-700 dark:text-brand-cyan">
+                                        Ronda #{ev.round_number} · {
+                                          ev.event_type === 'INSTRUCTION' ? 'Instrucción'
+                                          : ev.event_type === 'SENT_TO_QA' ? 'Enviada a QA'
+                                          : ev.event_type === 'QA_RETURNED' ? '↺ Devuelta QA'
+                                          : '✓ Aprobada QA'
+                                        }
+                                      </span>
+                                      <span className="text-slate-500">
+                                        {ev.actor_username ? `@${ev.actor_username}` : 'Equipo'}
+                                        {ev.commit_hash ? ` · ${ev.commit_hash}` : ''}
+                                      </span>
+                                    </div>
+                                    {ev.content && (
+                                      <p className="text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed font-mono text-[10px]">
+                                        {ev.content}
+                                      </p>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : task.instructions ? (
                               <div className="text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed text-[11px] font-mono">
                                 {task.instructions}
                               </div>
@@ -523,10 +621,17 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                             <div className="pt-1 border-t border-slate-200 dark:border-slate-800 flex justify-end">
                               <button
                                 type="button"
-                                onClick={() => setEditingInstructionsTask({ id: task.id, title: task.title, instructions: task.instructions || '' })}
+                                onClick={() => setEditingInstructionsTask({
+                                  id: task.id,
+                                  title: task.title,
+                                  currentRound: task.current_round || 1,
+                                  qaEvents: task.qa_events || [],
+                                  existingInstructions: task.instructions || '',
+                                  newNote: ''
+                                })}
                                 className="text-[10px] font-mono text-cyan-600 dark:text-brand-cyan hover:underline font-bold"
                               >
-                                {task.instructions ? 'Editar pasos' : 'Redactar pasos'}
+                                {task.instructions ? `+ Añadir nota (Ronda #${task.current_round || 1})` : 'Redactar pasos'}
                               </button>
                             </div>
                           </div>
@@ -647,19 +752,21 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                             <button
                               onClick={() => openCommitModal(task, 'REVIEW')}
                               className="flex-1 py-1.5 px-2.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 text-purple-700 dark:text-purple-300 border border-purple-500/30 text-[11px] font-mono font-semibold flex items-center justify-center gap-1 transition-all shadow-xs"
-                              title="Enviar a Revisión Previa (QA) opcional"
+                              title="Enviar a Revisión Previa (QA)"
                             >
                               <ShieldCheck className="w-3.5 h-3.5" />
-                              <span>Pedir Revisión QA</span>
+                              <span>{task.has_active_qa_return ? 'Reenviar a QA' : 'Pedir Revisión QA'}</span>
                             </button>
-                            <button
-                              onClick={() => openCommitModal(task, 'DONE')}
-                              className="py-1.5 px-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 text-[11px] font-mono font-bold flex items-center gap-1 transition-all shadow-xs"
-                              title="Marcar directamente como terminada"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Terminar</span>
-                            </button>
+                            {!task.has_active_qa_return && (
+                              <button
+                                onClick={() => openCommitModal(task, 'DONE')}
+                                className="py-1.5 px-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 text-[11px] font-mono font-bold flex items-center gap-1 transition-all shadow-xs"
+                                title="Marcar directamente como terminada"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Terminar</span>
+                              </button>
+                            )}
                           </div>
                         )}
 
@@ -1010,16 +1117,45 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
             </div>
 
             <form onSubmit={handleSaveInstructions} className="space-y-4">
+              {/* Read-only past instructions / QA rounds history */}
+              {(editingInstructionsTask.qaEvents?.length > 0 || editingInstructionsTask.existingInstructions) && (
+                <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-dark-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <span className="text-[11px] font-mono font-bold text-slate-600 dark:text-slate-400 block">
+                    📜 Instrucciones y Rondas Pasadas (Solo lectura — nunca se borran):
+                  </span>
+                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                    {editingInstructionsTask.qaEvents?.length > 0 ? (
+                      editingInstructionsTask.qaEvents.map((ev) => (
+                        <div key={ev.id} className="p-2 rounded-xl bg-white dark:bg-dark-900 border border-slate-200 dark:border-slate-800 text-[11px]">
+                          <div className="flex items-center justify-between font-mono text-[10px] text-cyan-700 dark:text-brand-cyan font-bold mb-0.5">
+                            <span>Ronda #{ev.round_number} · {ev.event_type}</span>
+                            <span className="text-slate-500">{ev.actor_username ? `@${ev.actor_username}` : 'Equipo'}</span>
+                          </div>
+                          {ev.content && (
+                            <p className="text-slate-700 dark:text-slate-300 whitespace-pre-line font-mono text-[10px]">{ev.content}</p>
+                          )}
+                        </div>
+                      ))
+                    ) : (
+                      <p className="text-[11px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-line">
+                        {editingInstructionsTask.existingInstructions}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-mono text-slate-600 dark:text-slate-300 mb-1">
-                  Pasos a paso y forma de realización:
+                  Agregar adición / nueva instrucción (Ronda #{editingInstructionsTask.currentRound || 1}):
                 </label>
                 <textarea
-                  rows="6"
-                  value={editingInstructionsTask.instructions}
-                  onChange={(e) => setEditingInstructionsTask(prev => ({ ...prev, instructions: e.target.value }))}
+                  rows="5"
+                  required
+                  value={editingInstructionsTask.newNote || ''}
+                  onChange={(e) => setEditingInstructionsTask(prev => ({ ...prev, newNote: e.target.value }))}
                   className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-dark-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-brand-cyan font-sans leading-relaxed resize-none"
-                  placeholder="1. Requerimiento inicial...\n2. Pasos técnicos...\n3. Validación y pruebas..."
+                  placeholder="Escribe aquí la nueva nota o instrucción de corrección (se añadirá al historial sin borrar lo anterior)..."
                 />
               </div>
 
@@ -1035,7 +1171,7 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                   type="submit"
                   className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-brand-cyan text-dark-950 hover:bg-cyan-300 shadow-sm font-bold"
                 >
-                  Guardar Pasos
+                  Guardar Nueva Nota (Ronda #{editingInstructionsTask.currentRound || 1})
                 </button>
               </div>
             </form>

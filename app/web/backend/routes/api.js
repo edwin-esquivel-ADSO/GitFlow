@@ -8,6 +8,16 @@ const {
   getCachedPullRequests
 } = require('../services/githubSync');
 const { generateAssistantReply } = require('../services/assistantService');
+const {
+  attachTaskMetadata,
+  getTaskQaContext,
+  recordQaEvent
+} = require('../services/qaService');
+const {
+  recordRoomActivity,
+  flushDueRoomDigests,
+  maybeFlushDueRoomDigests
+} = require('../services/activityDigest');
 
 const router = express.Router();
 
@@ -62,6 +72,7 @@ router.get('/projects', optionalToken, async (req, res) => {
       ORDER BY p.id ASC
     `;
     const result = await db.query(query, [userId]);
+    maybeFlushDueRoomDigests();
     res.json({ success: true, projects: result.rows, isGuest: false });
   } catch (error) {
     console.error('[API Projects Error]:', error.message);
@@ -176,34 +187,6 @@ async function getRoomAccess(projectId, reqUser) {
 }
 
 /**
- * Attaches linked commits array to each task object in a list.
- */
-async function attachCommitsToTasks(projectId, tasksList) {
-  if (!Array.isArray(tasksList) || tasksList.length === 0) return tasksList;
-  const commitsRes = await db.query(
-    `SELECT id, task_id, hash, message, author_name, url, timestamp
-     FROM commits
-     WHERE project_id = $1 AND task_id IS NOT NULL
-     ORDER BY timestamp DESC`,
-    [projectId]
-  );
-  const commitsByTask = new Map();
-  for (const c of commitsRes.rows) {
-    const tid = Number(c.task_id);
-    if (!commitsByTask.has(tid)) commitsByTask.set(tid, []);
-    commitsByTask.get(tid).push(c);
-  }
-  return tasksList.map(t => {
-    const taskCommits = commitsByTask.get(Number(t.id)) || [];
-    return {
-      ...t,
-      commits: taskCommits,
-      commits_count: taskCommits.length || parseInt(t.commits_count, 10) || 0
-    };
-  });
-}
-
-/**
  * GET /api/projects/:id
  * Returns single room details, owner info and list of members
  */
@@ -301,6 +284,14 @@ router.post('/projects/:id/repos', optionalToken, async (req, res) => {
     }
     const updatedString = existingList.join(', ');
     await db.query('UPDATE projects SET github_repo = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [updatedString, projectId]);
+
+    recordRoomActivity({
+      projectId,
+      actorUserId: req.user ? req.user.id : null,
+      actionType: 'REPO_CONNECTED',
+      summary: `Conectó el repositorio "${cleanRepo}" a la sala`,
+      metadata: { repo: cleanRepo }
+    }).catch(() => {});
 
     const io = req.app.get('socketio');
     if (io) {
@@ -563,8 +554,9 @@ router.get('/projects/:id/tasks', optionalToken, async (req, res) => {
     if (scope === 'personal' && userId && !isOwner) {
       // Personal scope request: regular member sees personal tasks only
       tasksQuery = `
-        SELECT t.id, t.project_id, t.title, t.description, t.status, t.priority,
-               t.assigned_to_user_id, t.created_by_user_id, t.is_archived, t.created_at, t.updated_at,
+        SELECT t.id, t.project_id, t.title, t.description, t.instructions, t.completion_notes,
+               t.status, t.priority, t.assigned_to_user_id, t.created_by_user_id,
+               t.is_archived, t.completed_at, t.created_at, t.updated_at,
                u.username AS assigned_username,
                u.name AS assigned_name,
                COALESCE(u.custom_avatar, u.avatar_url) AS assigned_avatar_url,
@@ -580,8 +572,9 @@ router.get('/projects/:id/tasks', optionalToken, async (req, res) => {
     } else {
       // Team-wide tasks list for collaborative agile board
       tasksQuery = `
-        SELECT t.id, t.project_id, t.title, t.description, t.status, t.priority,
-               t.assigned_to_user_id, t.created_by_user_id, t.is_archived, t.created_at, t.updated_at,
+        SELECT t.id, t.project_id, t.title, t.description, t.instructions, t.completion_notes,
+               t.status, t.priority, t.assigned_to_user_id, t.created_by_user_id,
+               t.is_archived, t.completed_at, t.created_at, t.updated_at,
                u.username AS assigned_username,
                u.name AS assigned_name,
                COALESCE(u.custom_avatar, u.avatar_url) AS assigned_avatar_url,
@@ -597,12 +590,14 @@ router.get('/projects/:id/tasks', optionalToken, async (req, res) => {
     }
 
     const result = await db.query(tasksQuery, params);
-    const tasksWithCommits = await attachCommitsToTasks(projectId, result.rows);
+    const tasksWithMetadata = await attachTaskMetadata(projectId, result.rows);
+
+    maybeFlushDueRoomDigests();
 
     res.json({
       success: true,
       isOwnerView: isOwner,
-      tasks: tasksWithCommits
+      tasks: tasksWithMetadata
     });
   } catch (error) {
     console.error('[API Tasks Error]:', error.message);
@@ -614,16 +609,24 @@ router.get('/projects/:id/tasks', optionalToken, async (req, res) => {
  * POST /api/projects/:id/tasks
  * Create a new task
  */
-router.post('/projects/:id/tasks', optionalToken, async (req, res) => {
+router.post('/projects/:id/tasks', authenticateToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
     const { title, description = '', instructions = '', status = 'TODO', priority = 'MEDIUM', assigned_to_user_id } = req.body;
 
     if (!title || title.trim() === '') {
       return res.status(400).json({ error: 'El título de la tarea es requerido.' });
     }
 
-    const currentUserId = req.user ? req.user.id : 1;
+    const currentUserId = req.user.id;
     const assignedId = assigned_to_user_id ? parseInt(assigned_to_user_id, 10) : currentUserId;
 
     const insertQuery = `
@@ -644,17 +647,36 @@ router.post('/projects/:id/tasks', optionalToken, async (req, res) => {
 
     const createdTask = insertRes.rows[0];
 
+    if (instructions && instructions.trim()) {
+      await recordQaEvent({
+        taskId: createdTask.id,
+        projectId,
+        roundNumber: 1,
+        eventType: 'INSTRUCTION',
+        actorUserId: currentUserId,
+        content: instructions.trim()
+      });
+    }
+
     // Assignee details
     const uRes = await db.query('SELECT username, name, avatar_url, custom_avatar FROM users WHERE id = $1', [createdTask.assigned_to_user_id]);
     const assignedUser = uRes.rows[0];
 
-    const fullTask = {
+    const [fullTask] = await attachTaskMetadata(projectId, [{
       ...createdTask,
       assigned_username: assignedUser ? assignedUser.username : null,
       assigned_name: assignedUser ? assignedUser.name : null,
       assigned_avatar_url: assignedUser ? (assignedUser.custom_avatar || assignedUser.avatar_url) : null,
       commits_count: 0
-    };
+    }]);
+
+    recordRoomActivity({
+      projectId,
+      actorUserId: currentUserId,
+      actionType: 'TASK_CREATED',
+      summary: `Creó la tarea #${createdTask.id}: "${createdTask.title}"`,
+      metadata: { taskId: createdTask.id }
+    }).catch(() => {});
 
     const io = req.app.get('socketio');
     if (io) {
@@ -675,12 +697,40 @@ router.post('/projects/:id/tasks', optionalToken, async (req, res) => {
 
 /**
  * PATCH /api/tasks/:id/instructions
- * Updates step-by-step instructions for a task
+ * Appends or updates step-by-step instructions for a task without erasing previous QA rounds
  */
-router.patch('/tasks/:id/instructions', optionalToken, async (req, res) => {
+router.patch('/tasks/:id/instructions', authenticateToken, async (req, res) => {
   try {
     const taskId = parseInt(req.params.id, 10);
-    const { instructions = '' } = req.body;
+    const { instructions = '', mode = 'append' } = req.body;
+    const cleanNote = String(instructions || '').trim();
+
+    if (!cleanNote) {
+      return res.status(400).json({ error: 'Las instrucciones no pueden estar vacías.' });
+    }
+
+    const existingRes = await db.query('SELECT * FROM tasks WHERE id = $1', [taskId]);
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Tarea no encontrada.' });
+    }
+    const existingTask = existingRes.rows[0];
+
+    const access = await getRoomAccess(existingTask.project_id, req.user);
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
+    const qaCtx = await getTaskQaContext(taskId);
+    const targetRound = qaCtx.nextRound;
+
+    // Never wipe previous instructions on append mode; preserve history in tasks.instructions + task_qa_events
+    let nextCombinedInstructions = cleanNote;
+    if (mode === 'append' && existingTask.instructions && existingTask.instructions.trim()) {
+      const prev = existingTask.instructions.trim();
+      if (prev !== cleanNote) {
+        nextCombinedInstructions = `${prev}\n\n[Ronda #${targetRound} · @${req.user.username}]:\n${cleanNote}`;
+      }
+    }
 
     const updateQuery = `
       UPDATE tasks 
@@ -688,23 +738,37 @@ router.patch('/tasks/:id/instructions', optionalToken, async (req, res) => {
       WHERE id = $2 
       RETURNING *
     `;
-    const result = await db.query(updateQuery, [instructions.trim(), taskId]);
+    const result = await db.query(updateQuery, [nextCombinedInstructions, taskId]);
+    const updatedRow = result.rows[0];
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Tarea no encontrada.' });
-    }
+    await recordQaEvent({
+      taskId,
+      projectId: existingTask.project_id,
+      roundNumber: targetRound,
+      eventType: 'INSTRUCTION',
+      actorUserId: req.user.id,
+      content: cleanNote
+    });
 
-    const updatedTask = result.rows[0];
+    const [enrichedTask] = await attachTaskMetadata(existingTask.project_id, [updatedRow]);
+
+    recordRoomActivity({
+      projectId: existingTask.project_id,
+      actorUserId: req.user.id,
+      actionType: 'TASK_INSTRUCTION',
+      summary: `Agregó instrucción (Ronda #${targetRound}) en la tarea #${taskId}: "${existingTask.title}"`,
+      metadata: { taskId, round: targetRound }
+    }).catch(() => {});
 
     const io = req.app.get('socketio');
-    if (io && updatedTask.project_id) {
-      io.to(`project_${updatedTask.project_id}`).emit('task_status_changed', updatedTask);
+    if (io && updatedRow.project_id) {
+      io.to(`project_${updatedRow.project_id}`).emit('task_status_changed', enrichedTask);
     }
 
     res.json({
       success: true,
-      message: 'Instrucciones actualizadas con éxito.',
-      task: updatedTask
+      message: `Instrucción registrada en Ronda #${targetRound} conservando el historial previo.`,
+      task: enrichedTask
     });
   } catch (error) {
     console.error('[API Task Instructions Error]:', error.message);
@@ -715,16 +779,37 @@ router.patch('/tasks/:id/instructions', optionalToken, async (req, res) => {
 /**
  * PATCH /api/tasks/:id/status
  * Transitions task through: TODO -> IN_PROGRESS -> REVIEW -> DONE
- * When marked as DONE, marks completed_at and moves to task history!
+ * Enforces QA return guard and writes immutable task_qa_events + room activity digest.
  */
-router.patch('/tasks/:id/status', optionalToken, async (req, res) => {
+router.patch('/tasks/:id/status', authenticateToken, async (req, res) => {
   try {
     const taskId = parseInt(req.params.id, 10);
-    const { status, completion_notes } = req.body;
+    const { status, completion_notes, commit_hash } = req.body;
 
     const allowed = ['TODO', 'IN_PROGRESS', 'REVIEW', 'DONE'];
     if (!allowed.includes(status)) {
       return res.status(400).json({ error: `Estado inválido: ${status}` });
+    }
+
+    const existingRes = await db.query('SELECT * FROM tasks WHERE id = $1', [taskId]);
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Tarea no encontrada.' });
+    }
+    const existingTask = existingRes.rows[0];
+
+    const access = await getRoomAccess(existingTask.project_id, req.user);
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
+    const qaCtx = await getTaskQaContext(taskId);
+
+    // Guard: block bypassing QA when a task has an active QA return
+    if (status === 'DONE' && existingTask.status !== 'REVIEW' && qaCtx.hasActiveQaReturn) {
+      return res.status(400).json({
+        error: 'Esta tarea fue devuelta desde QA. Debe volver a Revisión Previa (QA) y aprobarse allí antes de finalizarse.',
+        requiresQaReview: true
+      });
     }
 
     const isDone = status === 'DONE';
@@ -740,23 +825,72 @@ router.patch('/tasks/:id/status', optionalToken, async (req, res) => {
       RETURNING *
     `;
     const result = await db.query(updateQuery, [status, isDone, notes, taskId]);
+    const updatedRow = result.rows[0];
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Tarea no encontrada.' });
+    const evaluatedHash = commit_hash ? String(commit_hash).trim().substring(0, 7) : qaCtx.latestCommitHash;
+
+    // Record immutable QA lifecycle event
+    let activityType = 'TASK_STATUS_CHANGED';
+    let activitySummary = `Movió la tarea #${taskId} ("${existingTask.title}") a ${status}`;
+
+    if (status === 'REVIEW' && existingTask.status !== 'REVIEW') {
+      await recordQaEvent({
+        taskId,
+        projectId: existingTask.project_id,
+        roundNumber: qaCtx.nextRound,
+        eventType: 'SENT_TO_QA',
+        actorUserId: req.user.id,
+        content: notes || `Enviada a Revisión Previa (QA) · Ronda #${qaCtx.nextRound}`,
+        commitHash: evaluatedHash
+      });
+      activityType = 'SENT_TO_QA';
+      activitySummary = `Envió a Revisión QA (Ronda #${qaCtx.nextRound}) la tarea #${taskId}: "${existingTask.title}"`;
+    } else if (existingTask.status === 'REVIEW' && status === 'IN_PROGRESS') {
+      await recordQaEvent({
+        taskId,
+        projectId: existingTask.project_id,
+        roundNumber: qaCtx.maxRound,
+        eventType: 'QA_RETURNED',
+        actorUserId: req.user.id,
+        content: notes || 'Ajustes solicitados desde Revisión Previa (QA).',
+        commitHash: evaluatedHash
+      });
+      activityType = 'QA_RETURNED';
+      activitySummary = `Devolvió desde QA la tarea #${taskId} ("${existingTask.title}"): ${notes || 'Requiere ajustes'}`;
+    } else if (status === 'DONE') {
+      await recordQaEvent({
+        taskId,
+        projectId: existingTask.project_id,
+        roundNumber: qaCtx.maxRound,
+        eventType: 'QA_APPROVED',
+        actorUserId: req.user.id,
+        content: notes || 'Aprobada en Control de Calidad (QA) y finalizada.',
+        commitHash: evaluatedHash
+      });
+      activityType = 'QA_APPROVED';
+      activitySummary = `Aprobó y finalizó la tarea #${taskId} ("${existingTask.title}")`;
     }
 
-    const updatedTask = result.rows[0];
+    const [enrichedTask] = await attachTaskMetadata(existingTask.project_id, [updatedRow]);
+
+    recordRoomActivity({
+      projectId: existingTask.project_id,
+      actorUserId: req.user.id,
+      actionType: activityType,
+      summary: activitySummary,
+      metadata: { taskId, status, commitHash: evaluatedHash }
+    }).catch(() => {});
 
     const io = req.app.get('socketio');
     if (io) {
-      io.to(`project_${updatedTask.project_id}`).emit('task_status_changed', updatedTask);
-      io.emit('task_status_changed', updatedTask);
+      io.to(`project_${updatedRow.project_id}`).emit('task_status_changed', enrichedTask);
+      io.emit('task_status_changed', enrichedTask);
     }
 
     res.json({
       success: true,
       message: isDone ? 'Tarea completada y movida al Historial.' : 'Estado de tarea actualizado.',
-      task: updatedTask
+      task: enrichedTask
     });
   } catch (error) {
     console.error('[API Update Task Status Error]:', error.message);
@@ -807,6 +941,14 @@ router.post('/tasks/:id/commit', optionalToken, async (req, res) => {
       url: commitUrl,
       timestamp: new Date()
     });
+
+    recordRoomActivity({
+      projectId: task.project_id,
+      actorUserId: req.user ? req.user.id : null,
+      actionType: 'COMMIT_LINKED',
+      summary: `Vinculó el commit #${cleanHash} a la tarea #${taskId}: "${commitMsg}"`,
+      metadata: { taskId, hash: cleanHash }
+    }).catch(() => {});
 
     const io = req.app.get('socketio');
     if (io) {
@@ -887,8 +1029,8 @@ router.get('/projects/:id/history', optionalToken, async (req, res) => {
     }
 
     const result = await db.query(query, params);
-    const historyWithCommits = await attachCommitsToTasks(projectId, result.rows);
-    res.json({ success: true, history: historyWithCommits, isOwner });
+    const historyWithMetadata = await attachTaskMetadata(projectId, result.rows);
+    res.json({ success: true, history: historyWithMetadata, isOwner });
   } catch (error) {
     console.error('[API Task History Error]:', error.message);
     res.status(500).json({ error: 'Error al consultar historial de tareas.' });
@@ -979,6 +1121,14 @@ router.post('/projects/:id/documents', authenticateToken, async (req, res) => {
 
     const doc = insertRes.rows[0];
 
+    recordRoomActivity({
+      projectId,
+      actorUserId: req.user.id,
+      actionType: 'DOCUMENT_ADDED',
+      summary: `Agregó el documento [${file_type.toUpperCase()}] "${doc.title}" en carpeta "${doc.folder_name}"`,
+      metadata: { docId: doc.id }
+    }).catch(() => {});
+
     const io = req.app.get('socketio');
     if (io) {
       io.to(`project_${projectId}`).emit('document_added', doc);
@@ -1040,6 +1190,15 @@ router.put('/projects/:id/documents/:docId', authenticateToken, async (req, res)
     }
 
     const updatedDoc = updateRes.rows[0];
+
+    recordRoomActivity({
+      projectId,
+      actorUserId: req.user.id,
+      actionType: 'DOCUMENT_UPDATED',
+      summary: `Actualizó el documento "${updatedDoc.title}"`,
+      metadata: { docId: updatedDoc.id }
+    }).catch(() => {});
+
     const io = req.app.get('socketio');
     if (io) {
       io.to(`project_${projectId}`).emit('document_updated', updatedDoc);
@@ -1123,6 +1282,15 @@ router.put('/projects/:id/context', authenticateToken, async (req, res) => {
     const result = await db.query(updateQuery, [context_markdown, projectId]);
 
     const updated = result.rows[0];
+
+    recordRoomActivity({
+      projectId,
+      actorUserId: req.user.id,
+      actionType: 'CONTEXT_UPDATED',
+      summary: 'Actualizó el Contexto Técnico Markdown de la sala',
+      metadata: { projectId }
+    }).catch(() => {});
+
     const io = req.app.get('socketio');
     if (io) {
       io.to(`project_${projectId}`).emit('context_updated', {
@@ -1626,6 +1794,53 @@ router.post('/projects/:id/rollback', authenticateToken, async (req, res) => {
   } catch (error) {
     console.error('[Rollback Error]:', error.message);
     res.status(500).json({ error: 'Error al ejecutar restauración.' });
+  }
+});
+
+// -----------------------------------------------------------------------------
+// 8. ROOM ACTIVITY DIGEST (2-HOUR INACTIVITY CONSOLIDATION)
+// -----------------------------------------------------------------------------
+
+/**
+ * GET /api/cron/digest
+ * Evaluates rooms with >= 2 hours of inactivity and sends batched activity emails.
+ */
+router.get('/cron/digest', async (req, res) => {
+  try {
+    const hours = parseFloat(req.query.hours) || 2;
+    const result = await flushDueRoomDigests({ inactivityHours: hours });
+    res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('[Cron Digest Error]:', error.message);
+    res.status(500).json({ error: 'Error al procesar resúmenes de actividad.' });
+  }
+});
+
+/**
+ * POST /api/projects/:id/digest/flush
+ * Allows room members/owners to manually send pending room activity digest immediately.
+ */
+router.post('/projects/:id/digest/flush', authenticateToken, async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+    const result = await flushDueRoomDigests({ forceProjectId: projectId });
+    res.json({
+      success: true,
+      ...result,
+      message: result.emailsSent > 0
+        ? `Resumen enviado a ${result.emailsSent} destinatario(s).`
+        : 'No había cambios pendientes por notificar en esta sala.'
+    });
+  } catch (error) {
+    console.error('[Project Digest Flush Error]:', error.message);
+    res.status(500).json({ error: 'Error al enviar resumen de la sala.' });
   }
 });
 

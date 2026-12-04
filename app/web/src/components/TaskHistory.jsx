@@ -11,7 +11,8 @@ import {
   ListChecks,
   ChevronDown,
   Flame,
-  AlertCircle
+  AlertCircle,
+  ExternalLink
 } from 'lucide-react';
 
 export default function TaskHistory({ projectId = 1 }) {
@@ -222,29 +223,105 @@ export default function TaskHistory({ projectId = 1 }) {
                   <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
                 </button>
 
-                {isExpanded && (
-                  <div className="mt-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-dark-950/80 border border-slate-200 dark:border-slate-800 text-xs space-y-2 animate-fade-in font-sans">
-                    {task.instructions ? (
+                {isExpanded && (() => {
+                  const events = Array.isArray(task.qa_events) ? task.qa_events : [];
+                  const initialInstr = events.filter(e => e.event_type === 'INSTRUCTION');
+                  const returnedRounds = events.filter(e => e.event_type === 'QA_RETURNED');
+                  const approvalEvent = events.filter(e => e.event_type === 'QA_APPROVED').slice(-1)[0];
+
+                  return (
+                    <div className="mt-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-dark-950/80 border border-slate-200 dark:border-slate-800 text-xs space-y-3 animate-fade-in font-sans">
+                      {/* 1. Initial & Round Instructions */}
                       <div>
                         <span className="text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block mb-1">
-                          Pasos documentados y completados:
+                          📜 Instrucciones Iniciales y Pasos Documentados:
                         </span>
-                        <div className="whitespace-pre-line text-slate-800 dark:text-slate-200 leading-relaxed font-sans">
-                          {task.instructions}
-                        </div>
+                        {initialInstr.length > 0 ? (
+                          <div className="space-y-1.5">
+                            {initialInstr.map(ev => (
+                              <div key={ev.id} className="p-2 rounded-lg bg-white dark:bg-dark-900 border border-slate-200 dark:border-slate-800">
+                                <span className="text-[10px] font-mono text-cyan-700 dark:text-brand-cyan font-bold block mb-0.5">
+                                  Ronda #{ev.round_number} {ev.actor_username ? `· @${ev.actor_username}` : ''}
+                                </span>
+                                <div className="whitespace-pre-line text-slate-800 dark:text-slate-200 leading-relaxed font-mono text-[11px]">
+                                  {ev.content}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : task.instructions ? (
+                          <div className="whitespace-pre-line text-slate-800 dark:text-slate-200 leading-relaxed font-sans">
+                            {task.instructions}
+                          </div>
+                        ) : (
+                          <p className="text-slate-500 italic font-mono text-[11px]">
+                            La tarea se finalizó sin pasos específicos documentados.
+                          </p>
+                        )}
                       </div>
-                    ) : (
-                      <p className="text-slate-500 italic font-mono text-[11px]">
-                        La tarea se finalizó sin pasos específicos documentados.
-                      </p>
-                    )}
 
-                    <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/60 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 flex-wrap gap-2">
-                      <span>Creada por: @{task.created_by_username || 'edwin-esquivel'}</span>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold">✓ Verificación completa y archivada</span>
+                      {/* 2. QA Returned Rounds (if any) */}
+                      {returnedRounds.length > 0 && (
+                        <div>
+                          <span className="text-[10px] font-mono font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block mb-1">
+                            ↺ Rondas Devueltas en QA ({returnedRounds.length}):
+                          </span>
+                          <div className="space-y-1.5">
+                            {returnedRounds.map(ev => (
+                              <div key={ev.id} className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30">
+                                <div className="flex items-center justify-between text-[10px] font-mono text-amber-800 dark:text-amber-300 font-bold">
+                                  <span>Ronda #{ev.round_number} · {ev.actor_username ? `@${ev.actor_username}` : 'Revisor QA'}</span>
+                                  <span>{ev.commit_hash ? `Commit ${ev.commit_hash}` : ''}</span>
+                                </div>
+                                <p className="text-slate-800 dark:text-amber-100 text-[11px] mt-0.5 whitespace-pre-line">
+                                  {ev.content}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 3. Final QA Approval Verdict */}
+                      {(approvalEvent || task.completion_notes) && (
+                        <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
+                          <div className="flex items-center justify-between text-[10px] font-mono text-emerald-700 dark:text-emerald-400 font-bold mb-0.5">
+                            <span>
+                              ✓ Dictamen Final de Aprobación {approvalEvent?.actor_username ? `por @${approvalEvent.actor_username}` : ''}
+                            </span>
+                            {approvalEvent?.commit_hash && <span>Commit {approvalEvent.commit_hash}</span>}
+                          </div>
+                          <p className="text-slate-800 dark:text-emerald-100 text-[11px] whitespace-pre-line">
+                            {approvalEvent?.content || task.completion_notes}
+                          </p>
+                        </div>
+                      )}
+
+                      {/* 4. Linked Commits */}
+                      {Array.isArray(task.commits) && task.commits.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {task.commits.map(c => (
+                            <a
+                              key={c.id || c.hash}
+                              href={c.url || '#'}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-mono text-[10px] font-bold hover:bg-cyan-500/20"
+                            >
+                              <span>{c.hash}</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/60 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400 flex-wrap gap-2">
+                        <span>Creada por: @{task.created_by_username || 'edwin-esquivel'}</span>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold">✓ Verificación completa y archivada</span>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
 
             </div>

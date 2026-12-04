@@ -43,3 +43,43 @@ test('QA Review: Reject/Return task sends it back to IN_PROGRESS with requested 
   assert.strictEqual(task.completed_at, null);
   assert.strictEqual(task.completion_notes, feedback);
 });
+
+test('QA Rounds Service: Attaches immutable qa_events and active return state cleanly', async () => {
+  const { attachTaskMetadata } = require('../services/qaService');
+  const tasksRes = await db.query('SELECT * FROM tasks WHERE project_id = $1 ORDER BY id ASC', [4]);
+  const enriched = await attachTaskMetadata(4, tasksRes.rows);
+  assert.ok(Array.isArray(enriched));
+  const t18 = enriched.find(t => t.id === 18);
+  if (t18) {
+    assert.ok(Array.isArray(t18.qa_events));
+    assert.ok(t18.qa_events.length >= 2);
+    assert.strictEqual(t18.has_active_qa_return, true);
+    assert.ok(t18.qa_returns_count >= 1);
+    assert.ok(t18.latest_qa_return);
+  }
+});
+
+test('Room Digest Mailer: Formats and queues 2-hour inactivity digest email', async () => {
+  const { sendRoomDigestEmail } = require('../utils/mailer');
+  const invalid = await sendRoomDigestEmail({ email: 'bad-email', projectName: 'Qash', projectId: 4, actorGroups: [], totalEvents: 0 });
+  assert.strictEqual(invalid.success, false);
+
+  const valid = await sendRoomDigestEmail({
+    email: 'developer@example.com',
+    recipientName: 'Edwin',
+    projectName: 'Qash',
+    projectId: 4,
+    totalEvents: 2,
+    actorGroups: [
+      {
+        actorUsername: 'edwin-esquivel-ADSO',
+        actorName: 'Edwin',
+        items: [
+          { summary: 'Devolvió desde QA la tarea #18', created_at: new Date() },
+          { summary: 'Agregó documento "Guía QA"', created_at: new Date() }
+        ]
+      }
+    ]
+  });
+  assert.strictEqual(valid.success, true);
+});

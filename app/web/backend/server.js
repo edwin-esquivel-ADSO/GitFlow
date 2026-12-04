@@ -9,6 +9,7 @@ const authRoutes = require('./routes/auth');
 const webhookRoutes = require('./routes/webhooks');
 const apiRoutes = require('./routes/api');
 const uploadRoutes = require('./routes/upload');
+const { maybeFlushDueRoomDigests } = require('./services/activityDigest');
 
 const app = express();
 const server = http.createServer(app);
@@ -188,6 +189,7 @@ app.use('/', apiRoutes);
 
 // Health check endpoint
 app.get(['/api/health', '/health'], (req, res) => {
+  maybeFlushDueRoomDigests();
   res.json({
     status: 'ONLINE',
     service: 'GitFlow Telemetry & Agile Hub',
@@ -225,6 +227,7 @@ app.use((err, req, res, next) => {
 // START SERVER (Solo en entorno local / servidor dedicado, no en Vercel Serverless)
 // -----------------------------------------------------------------------------
 if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL) {
+  setInterval(() => maybeFlushDueRoomDigests(), 15 * 60 * 1000).unref();
   server.listen(PORT, () => {
     console.log(`====================================================`);
     console.log(`🚀 GitFlow Server running on port ${PORT}`);

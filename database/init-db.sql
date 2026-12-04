@@ -4,6 +4,8 @@
 -- =============================================================================
 
 -- Clean up existing tables if resetting schema
+DROP TABLE IF EXISTS room_activity_queue CASCADE;
+DROP TABLE IF EXISTS task_qa_events CASCADE;
 DROP TABLE IF EXISTS project_documents CASCADE;
 DROP TABLE IF EXISTS commits CASCADE;
 DROP TABLE IF EXISTS tasks CASCADE;
@@ -137,6 +139,41 @@ CREATE TABLE project_documents (
 
 CREATE INDEX idx_project_docs_project ON project_documents(project_id);
 CREATE INDEX idx_project_docs_folder ON project_documents(folder_name);
+
+-- -----------------------------------------------------------------------------
+-- 7. TASK QA EVENTS TABLE (IMMUTABLE ROUND HISTORY)
+-- Stores instruction versions, QA submissions, QA returns, and final approvals
+-- -----------------------------------------------------------------------------
+CREATE TABLE task_qa_events (
+    id SERIAL PRIMARY KEY,
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    round_number INTEGER NOT NULL DEFAULT 1,
+    event_type VARCHAR(30) NOT NULL CHECK (event_type IN ('INSTRUCTION', 'SENT_TO_QA', 'QA_RETURNED', 'QA_APPROVED')),
+    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    content TEXT,
+    commit_hash VARCHAR(64),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_task_qa_events_task_id ON task_qa_events(task_id);
+CREATE INDEX idx_task_qa_events_project_id ON task_qa_events(project_id);
+
+-- -----------------------------------------------------------------------------
+-- 8. ROOM ACTIVITY QUEUE (2-HOUR INACTIVITY DIGEST MAILER)
+-- -----------------------------------------------------------------------------
+CREATE TABLE room_activity_queue (
+    id SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    action_type VARCHAR(50) NOT NULL,
+    summary TEXT NOT NULL,
+    metadata JSONB DEFAULT '{}'::jsonb,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    emailed_at TIMESTAMP WITH TIME ZONE DEFAULT NULL
+);
+
+CREATE INDEX idx_room_activity_pending ON room_activity_queue(project_id, emailed_at, created_at);
 
 -- -----------------------------------------------------------------------------
 -- SEED DATA - INITIAL DEMO RECORD

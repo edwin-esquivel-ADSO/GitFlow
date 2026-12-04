@@ -120,6 +120,7 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
         headers,
         body: JSON.stringify({
           status: 'DONE',
+          commit_hash: task.commits?.[0]?.hash || null,
           completion_notes: note
         })
       });
@@ -167,6 +168,7 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
         headers,
         body: JSON.stringify({
           status: 'IN_PROGRESS',
+          commit_hash: task.commits?.[0]?.hash || null,
           completion_notes: feedback ? `Ajustes solicitados: ${feedback.trim()}` : null
         })
       });
@@ -360,8 +362,13 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
                     </span>
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1">
                       <Clock className="w-3 h-3" />
-                      EN REVISIÓN (QA)
+                      EN REVISIÓN (QA · Ronda #{task.current_round || 1})
                     </span>
+                    {task.qa_returns_count > 0 && (
+                      <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/30">
+                        ↺ {task.qa_returns_count} devuelta(s) previa(s)
+                      </span>
+                    )}
                     {getPriorityBadge(task.priority)}
                   </div>
 
@@ -425,41 +432,110 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
                   </div>
                 )}
 
-                {/* Collapsible Step-by-Step Instructions */}
-                <div className="mb-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-dark-950/70 overflow-hidden">
-                  <button
-                    onClick={() => toggleInstructions(task.id)}
-                    className="w-full flex items-center justify-between p-3 text-left text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dark-900 transition-colors"
-                  >
-                    <div className="flex items-center gap-2">
-                      <ListChecks className="w-4 h-4 text-cyan-600 dark:text-brand-cyan" />
-                      <span>Instrucciones de Paso a Paso Asignadas</span>
-                      {task.instructions && (
-                        <span className="text-[10px] bg-cyan-500/15 text-cyan-700 dark:text-brand-cyan px-1.5 py-0.2 rounded font-mono">
-                          Documentadas
-                        </span>
-                      )}
-                    </div>
-                    {isInstrExpanded ? (
-                      <ChevronUp className="w-4 h-4 text-slate-400" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-slate-400" />
-                    )}
-                  </button>
+                {/* Current Round Instructions vs Past QA Rounds History */}
+                <div className="mb-4 space-y-2.5">
+                  {/* Current Round Instructions */}
+                  {(() => {
+                    const events = Array.isArray(task.qa_events) ? task.qa_events : [];
+                    const currentRoundNum = task.current_round || 1;
+                    const currentRoundInstr = events.filter(
+                      e => e.event_type === 'INSTRUCTION' && Number(e.round_number) === Number(currentRoundNum)
+                    );
+                    const pastEvents = events.filter(e => Number(e.round_number) < Number(currentRoundNum));
 
-                  {isInstrExpanded && (
-                    <div className="p-3.5 pt-0 border-t border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-700 dark:text-slate-300 bg-white dark:bg-dark-950">
-                      {task.instructions ? (
-                        <div className="whitespace-pre-wrap leading-relaxed py-2 pl-2 border-l-2 border-brand-cyan">
-                          {task.instructions}
+                    return (
+                      <>
+                        {currentRoundInstr.length > 0 && (
+                          <div className="p-3.5 rounded-2xl border border-cyan-500/30 bg-cyan-500/5 text-xs space-y-1.5">
+                            <span className="font-mono font-bold text-cyan-700 dark:text-brand-cyan block">
+                              ✨ Instrucciones / Correcciones de Ronda Actual (#{currentRoundNum}):
+                            </span>
+                            {currentRoundInstr.map(ev => (
+                              <div key={ev.id} className="pl-2 border-l-2 border-brand-cyan space-y-0.5">
+                                <span className="text-[10px] font-mono text-slate-500 block">
+                                  {ev.actor_username ? `@${ev.actor_username}` : 'Equipo'} · {new Date(ev.created_at).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })}
+                                </span>
+                                <div className="whitespace-pre-wrap font-mono text-slate-800 dark:text-slate-200 leading-relaxed">
+                                  {ev.content}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-dark-950/70 overflow-hidden">
+                          <button
+                            onClick={() => toggleInstructions(task.id)}
+                            className="w-full flex items-center justify-between p-3 text-left text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-dark-900 transition-colors"
+                          >
+                            <div className="flex items-center gap-2">
+                              <ListChecks className="w-4 h-4 text-cyan-600 dark:text-brand-cyan" />
+                              <span>
+                                {pastEvents.length > 0
+                                  ? `📜 Rondas Pasadas e Instrucciones Previas (${pastEvents.length})`
+                                  : 'Instrucciones de Paso a Paso Asignadas'}
+                              </span>
+                              {(task.instructions || events.length > 0) && (
+                                <span className="text-[10px] bg-cyan-500/15 text-cyan-700 dark:text-brand-cyan px-1.5 py-0.2 rounded font-mono">
+                                  Documentadas
+                                </span>
+                              )}
+                            </div>
+                            {isInstrExpanded ? (
+                              <ChevronUp className="w-4 h-4 text-slate-400" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-slate-400" />
+                            )}
+                          </button>
+
+                          {isInstrExpanded && (
+                            <div className="p-3.5 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-700 dark:text-slate-300 bg-white dark:bg-dark-950 space-y-2">
+                              {events.length > 0 ? (
+                                events.map(ev => (
+                                  <div
+                                    key={ev.id}
+                                    className={`p-2.5 rounded-xl border ${
+                                      ev.event_type === 'QA_RETURNED'
+                                        ? 'bg-amber-500/10 border-amber-500/30'
+                                        : 'bg-slate-50 dark:bg-dark-900 border-slate-200 dark:border-slate-800'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2 text-[10px] font-bold mb-1">
+                                      <span className="text-cyan-700 dark:text-brand-cyan">
+                                        Ronda #{ev.round_number} · {
+                                          ev.event_type === 'INSTRUCTION' ? 'Instrucción'
+                                          : ev.event_type === 'SENT_TO_QA' ? 'Enviada a QA'
+                                          : ev.event_type === 'QA_RETURNED' ? '↺ Devuelta QA'
+                                          : '✓ Aprobada QA'
+                                        }
+                                      </span>
+                                      <span className="text-slate-500">
+                                        {ev.actor_username ? `@${ev.actor_username}` : 'Revisor QA'}
+                                        {ev.commit_hash ? ` · Commit ${ev.commit_hash}` : ''}
+                                      </span>
+                                    </div>
+                                    {ev.content && (
+                                      <div className="whitespace-pre-wrap leading-relaxed text-[11px]">
+                                        {ev.content}
+                                      </div>
+                                    )}
+                                  </div>
+                                ))
+                              ) : task.instructions ? (
+                                <div className="whitespace-pre-wrap leading-relaxed py-2 pl-2 border-l-2 border-brand-cyan">
+                                  {task.instructions}
+                                </div>
+                              ) : (
+                                <p className="text-slate-400 italic py-1">
+                                  No se definieron instrucciones de paso a paso para esta tarea.
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
-                      ) : (
-                        <p className="text-slate-400 italic py-1">
-                          No se definieron instrucciones de paso a paso para esta tarea.
-                        </p>
-                      )}
-                    </div>
-                  )}
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* Verification Checklist for QA Reviewer */}

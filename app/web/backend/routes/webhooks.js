@@ -6,6 +6,7 @@ const {
   upsertCommitRecord,
   syncProjectWithGitHub
 } = require('../services/githubSync');
+const { recordRoomActivity } = require('../services/activityDigest');
 
 const router = express.Router();
 
@@ -152,6 +153,14 @@ router.post('/github', async (req, res) => {
         syncProjectWithGitHub(projectId, { force: true, io }).catch(err =>
           console.warn('[Webhook PR Sync Warn]:', err.message)
         );
+
+        recordRoomActivity({
+          projectId,
+          actorUserId: userId,
+          actionType: isMerged ? 'PR_MERGED' : 'PR_EVENT',
+          summary: `PR #${pr.number || '?'} (${isMerged ? 'merged' : action}): "${pr.title || ''}"`,
+          metadata: { prNumber: pr.number, action }
+        }).catch(() => {});
       }
 
       return res.status(200).json({
@@ -202,6 +211,14 @@ router.post('/github', async (req, res) => {
 
         if (savedCommit) {
           processed.push(savedCommit);
+
+          recordRoomActivity({
+            projectId,
+            actorUserId: userId,
+            actionType: 'WEBHOOK_COMMIT',
+            summary: `Push GitHub ${commitHash}${taskId ? ` (#${taskId})` : ''}: "${firstLineMsg}"`,
+            metadata: { hash: commitHash, taskId }
+          }).catch(() => {});
 
           if (io) {
             const eventPayload = {
