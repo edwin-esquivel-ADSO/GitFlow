@@ -49,8 +49,15 @@ export default function ProjectView() {
   const { user, token } = useAuth();
   const { showToast, confirm } = useUIFeedback();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = searchParams.get('tab') || 'kanban';
+  const rawTab = searchParams.get('tab') || 'kanban';
+  const activeTab = rawTab === 'docs' ? 'documents' : rawTab;
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (rawTab === 'docs') {
+      setSearchParams({ tab: 'documents' }, { replace: true });
+    }
+  }, [rawTab, setSearchParams]);
 
   const [project, setProject] = useState(null);
   const [accessDenied, setAccessDenied] = useState(null);

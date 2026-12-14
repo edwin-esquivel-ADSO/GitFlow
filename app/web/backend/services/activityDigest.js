@@ -1,12 +1,12 @@
 const db = require('../db');
 const { sendRoomDigestEmail } = require('../utils/mailer');
 
-const DEFAULT_INACTIVITY_HOURS = 2;
+const DEFAULT_INACTIVITY_HOURS = 3;
 const FLUSH_THROTTLE_MS = 5 * 60 * 1000;
 let lastAutoFlushCheck = 0;
 
 /**
- * Queues a room activity event for the 2-hour inactivity digest email.
+ * Queues a room activity event for the inactivity digest email (default 3h).
  */
 async function recordRoomActivity({
   projectId,
@@ -76,7 +76,7 @@ async function flushDueRoomDigests({ inactivityHours = DEFAULT_INACTIVITY_HOURS,
       await client.query('BEGIN');
 
       const projRes = await client.query(
-        "SELECT id, name, owner_id, status FROM projects WHERE id = $1 AND (status IS NULL OR status != 'DELETED')",
+        "SELECT id, name, owner_id, status, github_repo FROM projects WHERE id = $1 AND (status IS NULL OR status != 'DELETED')",
         [projectId]
       );
       if (projRes.rows.length === 0) {
@@ -106,14 +106,36 @@ async function flushDueRoomDigests({ inactivityHours = DEFAULT_INACTIVITY_HOURS,
         continue;
       }
 
-      const recRes = await client.query(
-        `SELECT DISTINCT u.id, u.username, u.name, u.email
-         FROM users u
-         WHERE (u.id = $2 OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = $1 AND pm.user_id = u.id))
-           AND u.email IS NOT NULL AND TRIM(u.email) != ''`,
-        [projectId, project.owner_id]
-      );
+      const [recRes, statsRes] = await Promise.all([
+        client.query(
+          `SELECT DISTINCT u.id, u.username, u.name, u.email
+           FROM users u
+           WHERE (u.id = $2 OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = $1 AND pm.user_id = u.id))
+             AND u.email IS NOT NULL AND TRIM(u.email) != ''`,
+          [projectId, project.owner_id]
+        ),
+        client.query(
+          `SELECT status, COUNT(*)::int AS cnt
+           FROM tasks
+           WHERE project_id = $1
+           GROUP BY status`,
+          [projectId]
+        )
+      ]);
       recipients = recRes.rows;
+
+      const countsByStatus = { TODO: 0, IN_PROGRESS: 0, REVIEW: 0, DONE: 0 };
+      for (const s of statsRes.rows) {
+        if (Object.prototype.hasOwnProperty.call(countsByStatus, s.status)) {
+          countsByStatus[s.status] = Number(s.cnt) || 0;
+        }
+      }
+      project._roomStats = {
+        todo: countsByStatus.TODO,
+        inProgress: countsByStatus.IN_PROGRESS,
+        review: countsByStatus.REVIEW,
+        done: countsByStatus.DONE
+      };
 
       await client.query('COMMIT');
     } catch (err) {
@@ -126,7 +148,18 @@ async function flushDueRoomDigests({ inactivityHours = DEFAULT_INACTIVITY_HOURS,
 
     // Group events by actor
     const groupsMap = new Map();
+    const distinctActorIds = new Set();
+    let periodStart = null;
+    let periodEnd = null;
+
     for (const ev of claimedEvents) {
+      if (ev.actor_user_id) distinctActorIds.add(Number(ev.actor_user_id));
+      const ts = ev.created_at ? new Date(ev.created_at) : null;
+      if (ts && !Number.isNaN(ts.getTime())) {
+        if (!periodStart || ts < periodStart) periodStart = ts;
+        if (!periodEnd || ts > periodEnd) periodEnd = ts;
+      }
+
       const key = ev.actor_user_id ? `u_${ev.actor_user_id}` : 'system';
       if (!groupsMap.has(key)) {
         groupsMap.set(key, {
@@ -138,31 +171,42 @@ async function flushDueRoomDigests({ inactivityHours = DEFAULT_INACTIVITY_HOURS,
       groupsMap.get(key).items.push({
         action_type: ev.action_type,
         summary: ev.summary,
+        metadata: ev.metadata || {},
         created_at: ev.created_at
       });
     }
 
+    // Exclude the sole author when all actions in the session came from that one member
+    const soleActorId = distinctActorIds.size === 1 ? [...distinctActorIds][0] : null;
     const actorGroups = Array.from(groupsMap.values());
     const seenEmails = new Set();
 
+    const filteredRecipients = recipients.filter(r => {
+      if (soleActorId !== null && Number(r.id) === soleActorId && !forceProjectId) {
+        return false;
+      }
+      const clean = String(r.email || '').trim().toLowerCase();
+      if (!clean || seenEmails.has(clean)) return false;
+      seenEmails.add(clean);
+      return true;
+    });
+
     const results = await Promise.allSettled(
-      recipients
-        .filter(r => {
-          const clean = String(r.email || '').trim().toLowerCase();
-          if (!clean || seenEmails.has(clean)) return false;
-          seenEmails.add(clean);
-          return true;
+      filteredRecipients.map(r =>
+        sendRoomDigestEmail({
+          email: r.email.trim(),
+          recipientName: r.name || r.username,
+          projectName: project.name,
+          projectId,
+          actorGroups,
+          totalEvents: claimedEvents.length,
+          roomStats: project._roomStats || null,
+          githubRepo: project.github_repo || '',
+          inactivityHours,
+          periodStart,
+          periodEnd
         })
-        .map(r =>
-          sendRoomDigestEmail({
-            email: r.email.trim(),
-            recipientName: r.name || r.username,
-            projectName: project.name,
-            projectId,
-            actorGroups,
-            totalEvents: claimedEvents.length
-          })
-        )
+      )
     );
 
     const sentCount = results.filter(r => r.status === 'fulfilled' && r.value?.success).length;

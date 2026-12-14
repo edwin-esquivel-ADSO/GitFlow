@@ -13,18 +13,20 @@ import {
 } from 'lucide-react';
 
 export default function ActivityFeed({ projectId = 1, project, onSynced }) {
-  const { token } = useAuth();
+  const { token, loading: authLoading } = useAuth();
   const { socket } = useSocket();
   const { showToast } = useUIFeedback();
   const [commits, setCommits] = useState([]);
   const [pullRequests, setPullRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState(null);
   const [latestIncoming, setLatestIncoming] = useState(null);
 
   const defaultRepo = project?.github_repos?.[0] || project?.github_repo || 'edwin-esquivel-ADSO/GitFlow';
 
   const fetchCommits = async () => {
+    setErrorMsg(null);
     try {
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
       const res = await fetch(`/api/projects/${projectId}/github-activity`, { headers });
@@ -39,18 +41,23 @@ export default function ActivityFeed({ projectId = 1, project, onSynced }) {
         const dashData = await dashRes.json();
         if (dashRes.ok && dashData.success && dashData.data?.recentCommits) {
           setCommits(dashData.data.recentCommits);
+        } else {
+          setErrorMsg(data.error || dashData.error || 'No se pudo cargar la telemetría de GitHub.');
         }
       }
     } catch (err) {
       console.error('[ActivityFeed] Error loading commits:', err);
+      setErrorMsg('Error de conexión al consultar actividad de GitHub.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    if (authLoading) return;
+    setLoading(true);
     fetchCommits();
-  }, [projectId, token]);
+  }, [projectId, token, authLoading]);
 
   const handleSyncGitHub = async () => {
     setSyncing(true);
@@ -276,7 +283,26 @@ export default function ActivityFeed({ projectId = 1, project, onSynced }) {
           );
         })}
 
-        {commits.length === 0 && !loading && (
+        {loading && (
+          <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 font-mono">
+            Sincronizando telemetría de commits y PRs en vivo...
+          </div>
+        )}
+
+        {errorMsg && !loading && commits.length === 0 && (
+          <div className="p-6 text-center text-xs text-rose-600 dark:text-rose-400 font-mono space-y-2">
+            <p>{errorMsg}</p>
+            <button
+              type="button"
+              onClick={fetchCommits}
+              className="px-3 py-1 rounded-lg bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20"
+            >
+              Reintentar
+            </button>
+          </div>
+        )}
+
+        {commits.length === 0 && !loading && !errorMsg && (
           <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 font-mono">
             No se han registrado commits todavía. Pulsa "Sincronizar GitHub", haz un push o pulsa "Simular Push".
           </div>

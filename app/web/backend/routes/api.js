@@ -26,6 +26,7 @@ async function ensureCommitsHealthColumn() {
   if (faultyColEnsured) return;
   try {
     await db.query('ALTER TABLE commits ADD COLUMN IF NOT EXISTS is_faulty BOOLEAN DEFAULT FALSE');
+    await db.query('ALTER TABLE commits ADD COLUMN IF NOT EXISTS fault_reason TEXT');
   } catch {
     // Safe ignore in mock fallback mode
   } finally {
@@ -812,8 +813,19 @@ router.patch('/tasks/:id/status', authenticateToken, async (req, res) => {
       });
     }
 
+    // Guard: returning a task from QA (REVIEW -> IN_PROGRESS) requires explicit written feedback
+    const isQaReturn = existingTask.status === 'REVIEW' && status === 'IN_PROGRESS';
+    const rawNotes = completion_notes !== undefined && completion_notes !== null ? String(completion_notes).trim() : '';
+    const meaningfulRejectionFeedback = rawNotes.replace(/^Ajustes solicitados:\s*/i, '').trim();
+    if (isQaReturn && !meaningfulRejectionFeedback) {
+      return res.status(400).json({
+        error: 'Debes escribir el motivo o los cambios requeridos para devolver esta tarea desde QA.',
+        requiresFeedback: true
+      });
+    }
+
     const isDone = status === 'DONE';
-    const notes = completion_notes !== undefined ? (completion_notes ? String(completion_notes).trim() : '') : null;
+    const notes = completion_notes !== undefined ? rawNotes : null;
     const updateQuery = `
       UPDATE tasks 
       SET status = $1, 
@@ -1552,7 +1564,20 @@ router.get('/projects/:id/github-activity', optionalToken, async (req, res) => {
     }
 
     const io = req.app.get('socketio');
-    const syncResult = await syncProjectWithGitHub(projectId, { force: false, io });
+    let syncResult = { syncedCount: 0, branchesScanned: 0, pullRequests: [], warnings: [] };
+    try {
+      syncResult = await Promise.race([
+        syncProjectWithGitHub(projectId, { force: false, io }),
+        new Promise((resolve) =>
+          setTimeout(
+            () => resolve({ syncedCount: 0, branchesScanned: 0, pullRequests: [], warnings: ['Sincronización en vivo demorada; mostrando historial almacenado.'] }),
+            5000
+          )
+        )
+      ]);
+    } catch (syncErr) {
+      syncResult = { syncedCount: 0, branchesScanned: 0, pullRequests: [], warnings: [syncErr.message] };
+    }
 
     const commitsRes = await db.query(`
       SELECT c.*, t.title as task_title
@@ -1664,18 +1689,16 @@ router.get('/projects/:id/commit-health', optionalToken, async (req, res) => {
     const commitsRes = await db.query('SELECT * FROM commits WHERE project_id = $1 ORDER BY timestamp DESC', [projectId]);
     const commits = commitsRes.rows;
 
-    // Evaluate health of each commit
+    // Evaluate health of each commit using verifiable DB / CI flags (avoid substring false-positives like "fail-closed")
     const evaluatedCommits = commits.map(c => {
-      const msg = (c.message || '').toLowerCase();
-      const isFaulty = msg.includes('broken') || 
-                       msg.includes('error') || 
-                       msg.includes('fallo') || 
-                       msg.includes('dañino') || 
-                       msg.includes('fail') || 
-                       c.is_faulty === true;
+      const isFaulty = c.is_faulty === true;
+      const faultReason = isFaulty
+        ? (c.fault_reason && String(c.fault_reason).trim()) || 'Reportado manualmente como commit con falla en auditoría del equipo.'
+        : null;
       return {
         ...c,
         is_faulty: isFaulty,
+        fault_reason: faultReason,
         health_status: isFaulty ? 'FAULTY' : 'HEALTHY'
       };
     });
@@ -1689,7 +1712,7 @@ router.get('/projects/:id/commit-health', optionalToken, async (req, res) => {
       totalTracked: commits.length,
       lastStableCommit: lastStable,
       faultyCommits,
-      evaluatedCommits: evaluatedCommits.slice(0, 10),
+      evaluatedCommits: evaluatedCommits.slice(0, 15),
       hasErrors: faultyCommits.length > 0,
       status: faultyCommits.length > 0 ? 'WARNING' : 'OPTIMAL'
     });
@@ -1715,7 +1738,7 @@ router.post('/projects/:id/commits/:hash/toggle-faulty', optionalToken, async (r
       return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
     }
     const { hash } = req.params;
-    const { is_faulty } = req.body;
+    const { is_faulty, reason } = req.body || {};
 
     // Check if commit exists
     const commitRes = await db.query('SELECT * FROM commits WHERE project_id = $1 AND hash = $2', [projectId, hash]);
@@ -1725,19 +1748,24 @@ router.post('/projects/:id/commits/:hash/toggle-faulty', optionalToken, async (r
 
     const currentCommit = commitRes.rows[0];
     const newFaultyStatus = typeof is_faulty === 'boolean' ? is_faulty : !currentCommit.is_faulty;
+    const faultReason = newFaultyStatus
+      ? (reason && String(reason).trim()) || 'Reportado manualmente por el equipo en auditoría.'
+      : null;
 
     await db.query(`
       UPDATE commits 
-      SET is_faulty = $1 
-      WHERE project_id = $2 AND hash = $3
-    `, [newFaultyStatus, projectId, hash]);
+      SET is_faulty = $1,
+          fault_reason = $2
+      WHERE project_id = $3 AND hash = $4
+    `, [newFaultyStatus, faultReason, projectId, hash]);
 
     const io = req.app.get('socketio');
     if (io) {
       io.to(`project_${projectId}`).emit('commit_health_changed', {
         projectId,
         hash,
-        is_faulty: newFaultyStatus
+        is_faulty: newFaultyStatus,
+        fault_reason: faultReason
       });
     }
 
@@ -1747,7 +1775,8 @@ router.post('/projects/:id/commits/:hash/toggle-faulty', optionalToken, async (r
         ? `Commit #${hash} marcado como dañino / con falla.` 
         : `Commit #${hash} marcado como saludable / funcional.`,
       hash,
-      is_faulty: newFaultyStatus
+      is_faulty: newFaultyStatus,
+      fault_reason: faultReason
     });
   } catch (error) {
     console.error('[Toggle Faulty Commit Error]:', error.message);

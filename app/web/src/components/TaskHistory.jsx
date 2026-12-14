@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 
 export default function TaskHistory({ projectId = 1 }) {
-  const { token } = useAuth();
+  const { token, loading: authLoading } = useAuth();
   const [history, setHistory] = useState([]);
   const [isOwner, setIsOwner] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -24,27 +24,31 @@ export default function TaskHistory({ projectId = 1 }) {
   const [expandedTasks, setExpandedTasks] = useState({});
 
   useEffect(() => {
+    if (authLoading) return;
+    let cancelled = false;
+
     async function loadHistory() {
+      setLoading(true);
       try {
-        const res = await fetch(`/api/projects/${projectId}/history`, {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
+        const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+        const res = await fetch(`/api/projects/${projectId}/history`, { headers });
         const data = await res.json();
-        if (data.success) {
-          setHistory(data.history);
-          setIsOwner(data.isOwner);
+        if (!cancelled && data.success) {
+          setHistory(Array.isArray(data.history) ? data.history : []);
+          setIsOwner(Boolean(data.isOwner));
         }
       } catch (err) {
         console.error('Error loading task history:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
 
     loadHistory();
-  }, [projectId, token]);
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, token, authLoading]);
 
   const formatDateTime = (dateStr) => {
     if (!dateStr) return { date: 'Reciente', time: '--:--' };
@@ -81,6 +85,15 @@ export default function TaskHistory({ projectId = 1 }) {
     task.title.toLowerCase().includes(filterText.toLowerCase()) ||
     (task.assigned_username && task.assigned_username.toLowerCase().includes(filterText.toLowerCase()))
   );
+
+  if (authLoading || loading) {
+    return (
+      <div className="w-full p-10 rounded-2xl glass-panel border border-slate-200 dark:border-slate-800 bg-white dark:bg-dark-900/60 text-center space-y-2 font-mono text-xs text-slate-500 dark:text-slate-400">
+        <div className="w-6 h-6 mx-auto rounded-full border-2 border-cyan-500/40 border-t-brand-cyan animate-spin" />
+        <p>Cargando historial de tareas terminadas...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full space-y-4 font-sans">

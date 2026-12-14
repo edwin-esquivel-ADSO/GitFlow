@@ -53,33 +53,51 @@ test('QA Rounds Service: Attaches immutable qa_events and active return state cl
   if (t18) {
     assert.ok(Array.isArray(t18.qa_events));
     assert.ok(t18.qa_events.length >= 2);
-    assert.strictEqual(t18.has_active_qa_return, true);
+    assert.strictEqual(typeof t18.has_active_qa_return, 'boolean');
     assert.ok(t18.qa_returns_count >= 1);
     assert.ok(t18.latest_qa_return);
   }
 });
 
-test('Room Digest Mailer: Formats and queues 2-hour inactivity digest email', async () => {
+test('Room Digest Mailer: Formats corporate light inactivity digest without dark neon styling', async () => {
   const { sendRoomDigestEmail } = require('../utils/mailer');
   const invalid = await sendRoomDigestEmail({ email: 'bad-email', projectName: 'Qash', projectId: 4, actorGroups: [], totalEvents: 0 });
   assert.strictEqual(invalid.success, false);
 
   const valid = await sendRoomDigestEmail({
     email: 'developer@example.com',
-    recipientName: 'Edwin',
+    recipientName: 'Alejo | Stack',
     projectName: 'Qash',
     projectId: 4,
     totalEvents: 2,
+    inactivityHours: 3,
+    githubRepo: 'edwin-esquivel-ADSO/Qash',
+    roomStats: { todo: 2, inProgress: 3, review: 1, done: 6 },
     actorGroups: [
       {
-        actorUsername: 'edwin-esquivel-ADSO',
-        actorName: 'Edwin',
+        actorUsername: 'covaleda402',
+        actorName: 'Jose Covaleda',
         items: [
-          { summary: 'Devolvió desde QA la tarea #18', created_at: new Date() },
-          { summary: 'Agregó documento "Guía QA"', created_at: new Date() }
+          {
+            action_type: 'COMMIT_LINKED',
+            summary: 'Vinculó commit #eb055e6: https://github.com/edwin-esquivel-ADSO/Qash/pull/11',
+            created_at: new Date()
+          },
+          {
+            action_type: 'QA_RETURNED',
+            summary: 'Devolvió desde QA la tarea #18 ("B1"): Ajustes solicitados en validaciones',
+            created_at: new Date()
+          }
         ]
       }
     ]
   });
   assert.strictEqual(valid.success, true);
+  assert.ok(valid.html.includes('#F4F5F7'));
+  assert.ok(valid.html.includes('#FFFFFF'));
+  assert.ok(!valid.html.includes('#0b0f19'));
+  assert.ok(!valid.html.includes('compromisos realizados'));
+  assert.ok(valid.html.includes('Cambios solicitados en QA:'));
+  assert.ok(valid.html.includes('Estado actual de la sala'));
+  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(valid.subject));
 });

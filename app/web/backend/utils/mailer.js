@@ -294,69 +294,210 @@ Ingresa al tablero para colaborar con tu equipo: https://git-flow-nu.vercel.app/
 }
 
 /**
- * GitFlow Room Activity Digest Email (sent after 2h of inactivity in a room)
+ * GitFlow Room Activity Digest Email (corporate light design, sent after inactivity window)
  */
-async function sendRoomDigestEmail({ email, recipientName, projectName, projectId, actorGroups, totalEvents }) {
+async function sendRoomDigestEmail({
+  email,
+  recipientName,
+  projectName,
+  projectId,
+  actorGroups = [],
+  totalEvents = 0,
+  roomStats = null,
+  githubRepo = '',
+  inactivityHours = 3,
+  periodStart = null,
+  periodEnd = null
+}) {
   if (!email || !email.includes('@')) return { success: false, error: 'Invalid email' };
 
-  const displayName = recipientName || 'Desarrollador';
+  const displayName = recipientName || 'Integrante';
   const resendApiKey = process.env.RESEND_API_KEY;
-  const fromEmail = process.env.EMAIL_FROM || 'GitFlow Security <onboarding@resend.dev>';
-  const subject = `📋 Resumen de actividad en "${projectName}" (${totalEvents} cambio${totalEvents === 1 ? '' : 's'}) - GitFlow`;
+  const resolveNotificationsSender = () => {
+    if (process.env.EMAIL_NOTIFICATIONS_FROM) return process.env.EMAIL_NOTIFICATIONS_FROM;
+    const raw = process.env.EMAIL_FROM || '';
+    const match = raw.match(/<([^>]+)>/);
+    if (match && match[1]) return `GitFlow Notificaciones <${match[1].trim()}>`;
+    if (raw.includes('@')) return `GitFlow Notificaciones <${raw.trim()}>`;
+    return 'GitFlow Notificaciones <onboarding@resend.dev>';
+  };
+  const fromEmail = resolveNotificationsSender();
+
+  const subject = `Resumen de actividad en ${projectName} (${totalEvents} ${totalEvents === 1 ? 'cambio' : 'cambios'}) - GitFlow`;
 
   const escapeHtml = (s) =>
     String(s || '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const firstRepo = String(githubRepo || '').split(',')[0].trim();
+
+  const formatPeriod = () => {
+    try {
+      const startDate = periodStart ? new Date(periodStart) : null;
+      const endDate = periodEnd ? new Date(periodEnd) : new Date();
+      const dateStr = endDate.toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
+      if (startDate && !Number.isNaN(startDate.getTime()) && !Number.isNaN(endDate.getTime())) {
+        const t1 = startDate.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' });
+        const t2 = endDate.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' });
+        return t1 === t2 ? `${dateStr} · ${t2}` : `${dateStr} · ${t1} – ${t2}`;
+      }
+      return dateStr;
+    } catch {
+      return 'Sesión reciente';
+    }
+  };
+
+  // Turn raw log text into executive HTML with discreet links and highlighted QA feedback
+  const formatSummaryHtml = (item) => {
+    const raw = String(item.summary || '').trim();
+    const isQaReturn =
+      item.action_type === 'QA_RETURNED' ||
+      /^Devolvi[oó]\s+desde\s+QA/i.test(raw);
+
+    if (isQaReturn) {
+      const colonIdx = raw.indexOf(':');
+      const lead = colonIdx !== -1 ? raw.slice(0, colonIdx).trim() : raw;
+      const reason = colonIdx !== -1 ? raw.slice(colonIdx + 1).trim() : '';
+      return `
+        <div style="margin-bottom: 10px;">
+          <div style="color: #111827; font-size: 13.5px; font-weight: 500; line-height: 1.55;">
+            ${escapeHtml(lead)}
+          </div>
+          ${reason ? `
+            <div style="margin-top: 6px; padding: 10px 12px; background-color: #FFFBEB; border: 1px solid #FDE68A; border-left: 3px solid #D97706; border-radius: 6px; color: #374151; font-size: 13px; line-height: 1.55;">
+              <strong style="color: #92400E; font-weight: 600;">Cambios solicitados en QA:</strong> ${escapeHtml(reason)}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    // Replace raw GitHub URLs with discreet corporate anchor labels
+    const urlPattern = /(https?:\/\/[^\s)]+)/g;
+    const parts = raw.split(urlPattern);
+    const renderedParts = parts.map(part => {
+      if (/^https?:\/\//i.test(part)) {
+        const cleanUrl = part.replace(/[.,;)]+$/, '');
+        const prMatch = cleanUrl.match(/\/pull\/(\d+)/i);
+        const commitMatch = cleanUrl.match(/\/commit\/([a-f0-9]{7,40})/i);
+        const label = prMatch
+          ? `PR #${prMatch[1]}`
+          : commitMatch
+          ? `commit ${commitMatch[1].slice(0, 7)}`
+          : 'ver enlace';
+        return `<a href="${escapeHtml(cleanUrl)}" style="color: #2563EB; text-decoration: none; font-weight: 500;">${escapeHtml(label)}</a>`;
+      }
+      return escapeHtml(part);
+    });
+
+    // If item carries commit metadata hash without URL in text, append a subtle commit link when repo is known
+    const metaHash = item.metadata?.hash || item.metadata?.commitHash;
+    let commitLinkSuffix = '';
+    if (metaHash && firstRepo && !raw.includes('http')) {
+      const cleanHash = String(metaHash).slice(0, 7);
+      const href = `https://github.com/${firstRepo}/commit/${cleanHash}`;
+      commitLinkSuffix = ` (<a href="${escapeHtml(href)}" style="color: #2563EB; text-decoration: none; font-weight: 500;">${escapeHtml(cleanHash)}</a>)`;
+    }
+
+    return `
+      <li style="margin-bottom: 8px; color: #374151; font-size: 13.5px; line-height: 1.6;">
+        ${renderedParts.join('')}${commitLinkSuffix}
+      </li>
+    `;
+  };
 
   const actorSectionsHtml = actorGroups
     .map(group => {
-      const itemsHtml = group.items
-        .map(item => {
-          const timeStr = item.created_at
-            ? new Date(item.created_at).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' })
-            : '';
-          return `<li style="margin-bottom: 6px; color: #cbd5e1; font-size: 13px;">${escapeHtml(item.summary)}${timeStr ? ` <span style="color:#64748b;font-size:11px;">(${escapeHtml(timeStr)})</span>` : ''}</li>`;
-        })
-        .join('');
+      const qaItems = [];
+      const regularItems = [];
+      for (const item of group.items || []) {
+        const html = formatSummaryHtml(item);
+        if (item.action_type === 'QA_RETURNED' || /^Devolvi[oó]\s+desde\s+QA/i.test(String(item.summary || ''))) {
+          qaItems.push(html);
+        } else {
+          regularItems.push(html);
+        }
+      }
 
       return `
-      <div style="background-color: #0f172a; border-left: 4px solid #06b6d4; padding: 14px 18px; border-radius: 8px; margin: 14px 0;">
-        <h3 style="margin: 0 0 8px 0; color: #38bdf8; font-size: 14px; font-weight: 700;">
-          👤 ${escapeHtml(group.actorName)} <span style="color:#94a3b8;font-weight:400;">(@${escapeHtml(group.actorUsername)})</span>
-        </h3>
-        <ul style="margin: 0; padding-left: 18px; line-height: 1.6;">
-          ${itemsHtml}
-        </ul>
+      <div style="background-color: #FAFAFA; border: 1px solid #E5E7EB; border-radius: 8px; padding: 16px 18px; margin: 16px 0;">
+        <div style="margin: 0 0 10px 0; padding-bottom: 8px; border-bottom: 1px solid #E5E7EB;">
+          <span style="color: #111827; font-size: 14px; font-weight: 600;">${escapeHtml(group.actorName)}</span>
+          <span style="color: #6B7280; font-size: 12.5px; font-weight: 400; margin-left: 6px;">@${escapeHtml(group.actorUsername)}</span>
+        </div>
+        ${regularItems.length > 0 ? `<ul style="margin: 0; padding-left: 18px;">${regularItems.join('')}</ul>` : ''}
+        ${qaItems.length > 0 ? `<div style="margin-top: ${regularItems.length > 0 ? '10px' : '0'};">${qaItems.join('')}</div>` : ''}
       </div>`;
     })
     .join('');
 
+  const roomStatusHtml = roomStats
+    ? `
+      <div style="margin: 22px 0 8px 0;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #6B7280; margin-bottom: 8px;">
+          Estado actual de la sala
+        </div>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse: separate; border-spacing: 8px 0; margin: 0 -8px;">
+          <tr>
+            <td style="width: 25%; background-color: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 6px; padding: 10px; text-align: center;">
+              <div style="font-size: 17px; font-weight: 700; color: #111827;">${Number(roomStats.todo || 0)}</div>
+              <div style="font-size: 11px; color: #6B7280; margin-top: 2px;">Por hacer</div>
+            </td>
+            <td style="width: 25%; background-color: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 6px; padding: 10px; text-align: center;">
+              <div style="font-size: 17px; font-weight: 700; color: #111827;">${Number(roomStats.inProgress || 0)}</div>
+              <div style="font-size: 11px; color: #6B7280; margin-top: 2px;">En progreso</div>
+            </td>
+            <td style="width: 25%; background-color: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 6px; padding: 10px; text-align: center;">
+              <div style="font-size: 17px; font-weight: 700; color: #111827;">${Number(roomStats.review || 0)}</div>
+              <div style="font-size: 11px; color: #6B7280; margin-top: 2px;">Revisión QA</div>
+            </td>
+            <td style="width: 25%; background-color: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 6px; padding: 10px; text-align: center;">
+              <div style="font-size: 17px; font-weight: 700; color: #111827;">${Number(roomStats.done || 0)}</div>
+              <div style="font-size: 11px; color: #6B7280; margin-top: 2px;">Terminadas</div>
+            </td>
+          </tr>
+        </table>
+      </div>
+    `
+    : '';
+
   const htmlContent = `
 <!DOCTYPE html>
 <html lang="es">
-<head><meta charset="UTF-8"><title>Resumen de Sala - GitFlow</title></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #0b0f19; color: #f1f5f9; padding: 24px; margin: 0;">
-  <div style="max-width: 620px; margin: 0 auto; background-color: #111827; border: 1px solid #1f2937; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 25px rgba(0,0,0,0.5);">
-    <div style="background: linear-gradient(135deg, #06b6d4 0%, #8b5cf6 100%); padding: 22px 24px; text-align: center;">
-      <h1 style="margin: 0; color: #020617; font-size: 22px; font-weight: 800;">⚡ GitFlow · Resumen de Sala</h1>
-      <p style="margin: 4px 0 0 0; color: #0f172a; font-size: 13px; font-weight: 600;">${escapeHtml(projectName)} · ${totalEvents} actualización${totalEvents === 1 ? '' : 'es'} agrupadas</p>
+<head><meta charset="UTF-8"><title>Resumen de actividad - GitFlow</title></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #F4F5F7; color: #374151; padding: 32px 16px; margin: 0;">
+  <div style="max-width: 600px; margin: 0 auto; background-color: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 10px; overflow: hidden;">
+    <div style="padding: 24px 28px 18px 28px; border-bottom: 1px solid #E5E7EB; background-color: #FFFFFF;">
+      <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #6B7280; margin-bottom: 6px;">
+        GitFlow · Reporte de actividad
+      </div>
+      <h1 style="margin: 0; color: #111827; font-size: 20px; font-weight: 600; letter-spacing: -0.01em;">
+        ${escapeHtml(projectName)}
+      </h1>
+      <p style="margin: 6px 0 0 0; color: #6B7280; font-size: 13px;">
+        ${escapeHtml(formatPeriod())} · ${totalEvents} ${totalEvents === 1 ? 'cambio registrado' : 'cambios registrados'}
+      </p>
     </div>
-    <div style="padding: 24px;">
-      <h2 style="margin-top: 0; color: #38bdf8; font-size: 18px;">Hola, ${escapeHtml(displayName)}</h2>
-      <p style="line-height: 1.6; color: #cbd5e1; font-size: 13px;">
-        Tras cumplirse el periodo de pausa sin nuevos cambios en la sala <strong>"${escapeHtml(projectName)}"</strong>, aquí tienes el consolidado de las revisiones QA, tareas, documentos y commits realizados:
+    <div style="padding: 24px 28px;">
+      <p style="margin: 0 0 12px 0; color: #111827; font-size: 14px; font-weight: 500;">
+        Hola ${escapeHtml(displayName)},
+      </p>
+      <p style="margin: 0 0 16px 0; line-height: 1.6; color: #374151; font-size: 14px;">
+        Al finalizar la ventana de trabajo reciente en <strong>${escapeHtml(projectName)}</strong>, este es el resumen consolidado de avances, entregas y revisiones registradas:
       </p>
       ${actorSectionsHtml}
-      <div style="text-align: center; margin: 26px 0 8px 0;">
-        <a href="https://git-flow-nu.vercel.app/projects/${projectId}" style="background-color: #06b6d4; color: #020617; padding: 12px 26px; border-radius: 12px; font-weight: 700; text-decoration: none; font-size: 14px; display: inline-block;">
-          Abrir Sala en GitFlow
+      ${roomStatusHtml}
+      <div style="margin: 24px 0 6px 0;">
+        <a href="https://git-flow-nu.vercel.app/projects/${projectId}" style="background-color: #1F2937; color: #FFFFFF; padding: 10px 20px; border-radius: 6px; font-weight: 500; text-decoration: none; font-size: 13px; display: inline-block;">
+          Abrir sala en GitFlow
         </a>
       </div>
     </div>
-    <div style="background-color: #090d16; padding: 14px 24px; border-top: 1px solid #1e293b; text-align: center; font-size: 11px; color: #64748b;">
-      <p style="margin: 0;">Resumen consolidado automático generado por GitFlow tras inactividad de 2 horas.</p>
+    <div style="background-color: #F9FAFB; padding: 14px 28px; border-top: 1px solid #E5E7EB; font-size: 12px; color: #6B7280;">
+      <p style="margin: 0;">Notificación automática generada por GitFlow tras ${inactivityHours} horas sin nueva actividad en la sala.</p>
     </div>
   </div>
 </body>
@@ -364,14 +505,18 @@ async function sendRoomDigestEmail({ email, recipientName, projectName, projectI
   `;
 
   const textLines = actorGroups.map(g => {
-    const lines = g.items.map(i => `  - ${i.summary}`).join('\n');
-    return `* ${g.actorName} (@${g.actorUsername}):\n${lines}`;
+    const lines = (g.items || []).map(i => `  - ${i.summary}`).join('\n');
+    return `${g.actorName} (@${g.actorUsername}):\n${lines}`;
   }).join('\n\n');
 
-  const textContent = `Resumen de actividad en "${projectName}" (${totalEvents} cambios)\n\n${textLines}\n\nVer sala: https://git-flow-nu.vercel.app/projects/${projectId}`;
+  const statusText = roomStats
+    ? `\n\nEstado actual de la sala: Por hacer (${roomStats.todo}), En progreso (${roomStats.inProgress}), Revisión QA (${roomStats.review}), Terminadas (${roomStats.done}).`
+    : '';
+
+  const textContent = `Resumen de actividad en ${projectName} (${totalEvents} cambios)\n\n${textLines}${statusText}\n\nAbrir sala: https://git-flow-nu.vercel.app/projects/${projectId}`;
 
   if (process.env.NODE_ENV === 'test' || email.endsWith('@example.com')) {
-    return { success: true, simulated: true, id: 'test-mock-digest-id' };
+    return { success: true, simulated: true, id: 'test-mock-digest-id', html: htmlContent, subject };
   }
 
   if (resendApiKey) {
@@ -391,7 +536,7 @@ async function sendRoomDigestEmail({ email, recipientName, projectName, projectI
   }
 
   console.log(`[Mailer DEV/INFO] Room digest queued for ${email} (pending RESEND_API_KEY): "${subject}"`);
-  return { success: true, simulated: true };
+  return { success: true, simulated: true, html: htmlContent, subject };
 }
 
 module.exports = {

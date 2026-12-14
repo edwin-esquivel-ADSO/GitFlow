@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 
 export default function CommitRollbackManager({ projectId = 1, project, refreshKey = 0 }) {
-  const { token } = useAuth();
+  const { token, loading: authLoading } = useAuth();
   const { socket } = useSocket();
   const { showToast, confirm } = useUIFeedback();
 
@@ -54,8 +54,9 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
   };
 
   useEffect(() => {
+    if (authLoading) return;
     fetchHealth();
-  }, [projectId, token, refreshKey]);
+  }, [projectId, token, refreshKey, authLoading]);
 
   useEffect(() => {
     if (!socket) return;
@@ -103,8 +104,18 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
     }
   };
 
-  // Toggle commit health (Dañino vs Estable)
+  // Toggle commit health (Dañino vs Estable) with verifiable reason
   const handleToggleFaulty = async (commitHash, currentFaulty) => {
+    let reason = null;
+    if (!currentFaulty) {
+      const entered = window.prompt(
+        `Describe brevemente qué falla o regla afectó el commit #${commitHash} (ej. archivo/error/test fallido):`,
+        'Falla verificada en pruebas o revisión QA'
+      );
+      if (entered === null) return;
+      reason = entered.trim() || 'Reportado manualmente por el equipo en auditoría.';
+    }
+
     try {
       const res = await fetch(`/api/projects/${projectId}/commits/${commitHash}/toggle-faulty`, {
         method: 'POST',
@@ -112,7 +123,7 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ is_faulty: !currentFaulty })
+        body: JSON.stringify({ is_faulty: !currentFaulty, reason })
       });
       const data = await res.json();
       if (res.ok && data.success) {
@@ -234,9 +245,9 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
 
             <div className="p-3 rounded-xl bg-white dark:bg-dark-950 border border-slate-200 dark:border-slate-800 space-y-1">
               <span className="text-[10px] font-mono font-bold text-cyan-600 dark:text-brand-cyan block">PASO 3</span>
-              <strong className="block text-slate-900 dark:text-white">Auditoría de Salud</strong>
+              <strong className="block text-slate-900 dark:text-white">Auditoría Verificable</strong>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Cada commit se analiza: los que superan QA son <strong>Estables</strong>; si introducen errores o rompen pruebas, se marcan como <strong>Dañinos</strong>.
+                Los commits sin reportes de falla son <strong>Estables</strong>; solo se marcan como <strong>Dañinos</strong> cuando el equipo o CI registra un motivo específico.
               </p>
             </div>
 
@@ -258,14 +269,21 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
             <AlertTriangle className="w-4 h-4 text-rose-500" />
             <span>⚠️ ALERTA DE INTEGRIDAD: Se han detectado commits dañinos o con errores:</span>
           </div>
-          <div className="space-y-1 pl-6">
+          <div className="space-y-1.5 pl-6">
             {faultyCommits.map(fc => (
-              <div key={fc.hash} className="flex items-center gap-2 font-mono text-[11px]">
-                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-700 dark:text-rose-300 font-bold">
-                  #{fc.hash}
-                </span>
-                <span>{fc.message}</span>
-                <span className="text-slate-500">(@{fc.author_name})</span>
+              <div key={fc.hash} className="space-y-0.5 font-mono text-[11px]">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-700 dark:text-rose-300 font-bold">
+                    #{fc.hash}
+                  </span>
+                  <span>{fc.message}</span>
+                  <span className="text-slate-500">(@{fc.author_name})</span>
+                </div>
+                {fc.fault_reason && (
+                  <div className="text-[10px] text-rose-700 dark:text-rose-300 pl-1">
+                    Motivo: {fc.fault_reason}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -382,6 +400,11 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
                         </span>
                       )}
                     </div>
+                    {c.is_faulty && c.fault_reason && (
+                      <p className="text-[11px] font-mono text-rose-600 dark:text-rose-300 mt-0.5 truncate" title={c.fault_reason}>
+                        Motivo: {c.fault_reason}
+                      </p>
+                    )}
                     <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 block mt-0.5">
                       @{c.author_name} • {new Date(c.timestamp).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}
                     </span>

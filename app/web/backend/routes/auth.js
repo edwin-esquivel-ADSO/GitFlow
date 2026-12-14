@@ -103,8 +103,10 @@ router.get('/github/callback', async (req, res) => {
     }
 
     // C) Upsert user in Neon DB using Prepared Statements (preventing case-sensitive duplicates)
+    await db.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_email_sent BOOLEAN DEFAULT FALSE').catch(() => {});
+
     const checkUserQuery = `
-      SELECT id, github_id, username, name, avatar_url, custom_avatar, email
+      SELECT id, github_id, username, name, avatar_url, custom_avatar, email, welcome_email_sent
       FROM users
       WHERE github_id = $1 OR LOWER(username) = LOWER($2)
       ORDER BY (github_id = $1) DESC, id ASC
@@ -113,35 +115,43 @@ router.get('/github/callback', async (req, res) => {
     const checkResult = await db.query(checkUserQuery, [githubId, username]);
 
     let user;
+    let shouldSendWelcome = false;
 
     if (checkResult.rows.length > 0) {
       const existingUser = checkResult.rows[0];
+      // Send welcome email only if user was created before with no welcome email ever sent
+      shouldSendWelcome = Boolean(email && !existingUser.welcome_email_sent);
       // Update existing user with latest GitHub profile details and canonical numeric github_id
       const updateUserQuery = `
         UPDATE users 
-        SET github_id = $2, username = $3, name = COALESCE(NULLIF(TRIM(name), ''), $4), avatar_url = $5, email = COALESCE($6, email), updated_at = CURRENT_TIMESTAMP 
+        SET github_id = $2, username = $3, name = COALESCE(NULLIF(TRIM(name), ''), $4), avatar_url = $5, email = COALESCE($6, email),
+            welcome_email_sent = CASE WHEN $7 THEN TRUE ELSE welcome_email_sent END,
+            updated_at = CURRENT_TIMESTAMP 
         WHERE id = $1 
-        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email
+        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, welcome_email_sent
       `;
-      const updateResult = await db.query(updateUserQuery, [existingUser.id, githubId, username, name, avatarUrl, email]);
+      const updateResult = await db.query(updateUserQuery, [existingUser.id, githubId, username, name, avatarUrl, email, shouldSendWelcome]);
       user = updateResult.rows[0];
     } else {
+      shouldSendWelcome = Boolean(email);
       // Insert new user
       const insertUserQuery = `
-        INSERT INTO users (github_id, username, name, avatar_url, email) 
-        VALUES ($1, $2, $3, $4, $5) 
+        INSERT INTO users (github_id, username, name, avatar_url, email, welcome_email_sent) 
+        VALUES ($1, $2, $3, $4, $5, $6) 
         ON CONFLICT (github_id) DO UPDATE
         SET username = EXCLUDED.username,
             avatar_url = EXCLUDED.avatar_url,
             email = COALESCE(EXCLUDED.email, users.email),
+            welcome_email_sent = TRUE,
             updated_at = CURRENT_TIMESTAMP
-        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email
+        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, welcome_email_sent
       `;
-      const insertResult = await db.query(insertUserQuery, [githubId, username, name, avatarUrl, email]);
+      const insertResult = await db.query(insertUserQuery, [githubId, username, name, avatarUrl, email, shouldSendWelcome]);
       user = insertResult.rows[0];
-      if (email) {
-        sendSecurityWelcomeEmail({ email, username, name }).catch(e => console.warn('[OAuth Mailer Warn]:', e.message));
-      }
+    }
+
+    if (shouldSendWelcome && email) {
+      sendSecurityWelcomeEmail({ email, username, name }).catch(e => console.warn('[OAuth Mailer Warn]:', e.message));
     }
 
     // D) Sign application JWT
@@ -247,6 +257,8 @@ router.post('/demo-login', async (req, res) => {
     const resolvedAvatar = customAvatar || ghAvatar || `https://api.dicebear.com/7.x/identicon/svg?seed=${cleanUsername}`;
     const resolvedBio = ghBio || 'Desarrollador en GitFlow';
 
+    await db.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_email_sent BOOLEAN DEFAULT FALSE').catch(() => {});
+
     // Look for user in db (case-insensitive username OR real GitHub numeric ID)
     let userResult = await db.query(
       `SELECT * FROM users
@@ -258,17 +270,20 @@ router.post('/demo-login', async (req, res) => {
 
     let user;
     let isNewUser = false;
+    let shouldSendWelcome = false;
 
     if (userResult.rows.length === 0) {
       isNewUser = true;
+      shouldSendWelcome = Boolean(cleanEmail);
       const insertQuery = `
-        INSERT INTO users (github_id, username, name, avatar_url, email, bio)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO users (github_id, username, name, avatar_url, email, bio, welcome_email_sent)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT (github_id) DO UPDATE
         SET email = COALESCE(EXCLUDED.email, users.email),
             avatar_url = COALESCE(EXCLUDED.avatar_url, users.avatar_url),
+            welcome_email_sent = TRUE,
             updated_at = CURRENT_TIMESTAMP
-        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, bio
+        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, bio, welcome_email_sent
       `;
       const insertRes = await db.query(insertQuery, [
         ghNumericId || ('gh_' + cleanUsername),
@@ -276,11 +291,15 @@ router.post('/demo-login', async (req, res) => {
         resolvedName,
         resolvedAvatar,
         cleanEmail,
-        resolvedBio
+        resolvedBio,
+        shouldSendWelcome
       ]);
       user = insertRes.rows[0];
     } else {
       user = userResult.rows[0];
+      // Only send welcome email once per user (never on repeat logins)
+      shouldSendWelcome = Boolean(cleanEmail && user.welcome_email_sent !== true);
+
       // Update with latest provided name, canonical numeric github_id if missing, and verified email
       const updateFields = [];
       const updateValues = [];
@@ -302,21 +321,27 @@ router.post('/demo-login', async (req, res) => {
         updateFields.push(`avatar_url = $${idx++}`);
         updateValues.push(ghAvatar);
       }
+      if (shouldSendWelcome) {
+        updateFields.push(`welcome_email_sent = $${idx++}`);
+        updateValues.push(true);
+      }
 
       if (updateFields.length > 0) {
         updateValues.push(user.id);
-        const updateQuery = `UPDATE users SET ${updateFields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${idx} RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, bio`;
+        const updateQuery = `UPDATE users SET ${updateFields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${idx} RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, bio, welcome_email_sent`;
         const updateRes = await db.query(updateQuery, updateValues);
         if (updateRes.rows.length > 0) user = updateRes.rows[0];
       }
     }
 
-    // Send security and welcome notification email asynchronously
-    sendSecurityWelcomeEmail({
-      email: cleanEmail,
-      username: cleanUsername,
-      name: user.name
-    }).catch(err => console.error('[Auth Mailer Warning]:', err.message));
+    // Send security and welcome notification email ONLY for first-time account creation
+    if (shouldSendWelcome) {
+      sendSecurityWelcomeEmail({
+        email: cleanEmail,
+        username: cleanUsername,
+        name: user.name
+      }).catch(err => console.error('[Auth Mailer Warning]:', err.message));
+    }
 
     const payload = {
       id: user.id,

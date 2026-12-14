@@ -7,7 +7,8 @@ import {
   CheckCircle2, 
   RotateCcw, 
   ListChecks, 
-  GitCommit, 
+  GitCommit,
+  GitPullRequest,
   User, 
   Clock, 
   Calendar, 
@@ -25,10 +26,11 @@ import {
 } from 'lucide-react';
 
 export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSwitchToHistory }) {
-  const { token, user } = useAuth();
+  const { token, user, loading: authLoading } = useAuth();
   const { socket } = useSocket();
   const { showToast, confirm } = useUIFeedback();
   const [tasks, setTasks] = useState([]);
+  const [pullRequests, setPullRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState({});
   const [reviewNotes, setReviewNotes] = useState({});
@@ -41,10 +43,19 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
     try {
       const headers = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const res = await fetch(`/api/projects/${projectId}/tasks`, { headers });
-      const data = await res.json();
+      const [tasksRes, ghRes] = await Promise.all([
+        fetch(`/api/projects/${projectId}/tasks`, { headers }),
+        fetch(`/api/projects/${projectId}/github-activity`, { headers }).catch(() => null)
+      ]);
+      const data = await tasksRes.json();
       if (data.success) {
         setTasks(data.tasks);
+      }
+      if (ghRes && ghRes.ok) {
+        const ghData = await ghRes.json().catch(() => null);
+        if (ghData?.success && Array.isArray(ghData.pullRequests)) {
+          setPullRequests(ghData.pullRequests);
+        }
       }
     } catch (err) {
       console.error('Error fetching review tasks:', err);
@@ -54,8 +65,9 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
   };
 
   useEffect(() => {
+    if (authLoading) return;
     fetchTasks();
-  }, [projectId, token]);
+  }, [projectId, token, authLoading]);
 
   // Real-time synchronization via socket
   useEffect(() => {
@@ -108,7 +120,38 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
     }));
   };
 
+  const getOpenPullRequestsForTask = (task) => {
+    if (!Array.isArray(pullRequests) || pullRequests.length === 0) return [];
+    const referencedPrNumbers = new Set();
+    for (const c of (task.commits || [])) {
+      const msgMatches = String(c.message || '').matchAll(/\bPR\s*#(\d+)|\/pull\/(\d+)/gi);
+      for (const m of msgMatches) {
+        const n = Number(m[1] || m[2]);
+        if (n) referencedPrNumbers.add(n);
+      }
+    }
+    return pullRequests.filter(pr => {
+      if (pr.merged || pr.state !== 'open') return false;
+      const byTaskId = Array.isArray(pr.linked_task_ids) && pr.linked_task_ids.includes(Number(task.id));
+      const byCommitPrRef = referencedPrNumbers.has(Number(pr.number));
+      return byTaskId || byCommitPrRef;
+    });
+  };
+
   const handleApprove = async (task) => {
+    const openPrs = getOpenPullRequestsForTask(task);
+    if (openPrs.length > 0) {
+      const prNums = openPrs.map(p => `PR #${p.number}`).join(', ');
+      const proceedWithOpenPr = await confirm({
+        title: 'Pull Request aún abierto en GitHub',
+        message: `${prNums} vinculado a esta tarea todavía está abierto y sin merge en GitHub. ¿Deseas aprobar y finalizar la tarea de todas formas?`,
+        confirmText: 'Aprobar de todas formas',
+        cancelText: 'Esperar Merge',
+        type: 'warning'
+      });
+      if (!proceedWithOpenPr) return;
+    }
+
     setActionLoading(prev => ({ ...prev, [task.id]: 'approving' }));
     try {
       const note = reviewNotes[task.id] || 'Aprobado en Control de Calidad (QA) tras verificación exitosa.';
@@ -146,16 +189,10 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
   };
 
   const handleReject = async (task) => {
-    const feedback = reviewNotes[task.id];
-    if (!feedback || !feedback.trim()) {
-      const confirmNoFeedback = await confirm({
-        title: 'Devolver Tarea a "En Progreso"',
-        message: '¿Deseas devolver esta tarea a "En Progreso" sin notas de retroalimentación? Se recomienda detallar los ajustes requeridos para orientar al equipo.',
-        confirmText: 'Devolver sin Notas',
-        cancelText: 'Cancelar',
-        type: 'warning'
-      });
-      if (!confirmNoFeedback) return;
+    const feedback = (reviewNotes[task.id] || '').trim();
+    if (!feedback) {
+      showToast('Debes escribir en "Notas de Revisión / Dictamen de QA" qué cambios debe corregir el desarrollador.', 'error');
+      return;
     }
 
     setActionLoading(prev => ({ ...prev, [task.id]: 'rejecting' }));
@@ -169,7 +206,7 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
         body: JSON.stringify({
           status: 'IN_PROGRESS',
           commit_hash: task.commits?.[0]?.hash || null,
-          completion_notes: feedback ? `Ajustes solicitados: ${feedback.trim()}` : null
+          completion_notes: `Ajustes solicitados: ${feedback}`
         })
       });
 
@@ -400,6 +437,35 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
                   )}
                 </div>
 
+                {/* Open PR Warning Banner (if linked GitHub PR is still unmerged) */}
+                {(() => {
+                  const openPrs = getOpenPullRequestsForTask(task);
+                  if (openPrs.length === 0) return null;
+                  return (
+                    <div className="mb-3 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-xs space-y-1.5">
+                      <div className="flex items-center gap-2 font-mono font-bold text-amber-800 dark:text-amber-300">
+                        <GitPullRequest className="w-4 h-4 shrink-0" />
+                        <span>Advertencia GitHub: Pull Request abierto sin merge</span>
+                      </div>
+                      <div className="flex flex-wrap gap-2 pl-6">
+                        {openPrs.map(pr => (
+                          <a
+                            key={`${pr.repo}-${pr.number}`}
+                            href={pr.html_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-dark-950 border border-amber-500/40 text-amber-900 dark:text-amber-200 font-mono text-[11px] hover:border-amber-500"
+                          >
+                            <span className="font-bold">PR #{pr.number}</span>
+                            <span className="truncate max-w-[200px] font-sans">{pr.title}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* Linked Commits telemetry indicator with direct GitHub links */}
                 {(task.commits_count > 0 || (Array.isArray(task.commits) && task.commits.length > 0)) && (
                   <div className="mb-3 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 space-y-2">
@@ -626,17 +692,23 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
                     rows="2"
                     value={reviewNotes[task.id] || ''}
                     onChange={(e) => setReviewNotes(prev => ({ ...prev, [task.id]: e.target.value }))}
-                    placeholder="Escribe observaciones de aprobación o ajustes a corregir..."
+                    placeholder="Obligatorio para Solicitar Ajustes: describe qué se debe corregir..."
                     className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-dark-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-brand-cyan resize-none"
                   />
+                  {!(reviewNotes[task.id] || '').trim() && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1 font-mono">
+                      Para rechazar o solicitar ajustes debes escribir el motivo arriba.
+                    </p>
+                  )}
                 </div>
 
                 {/* Action buttons line */}
                 <div className="flex flex-col sm:flex-row items-center justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <button
                     onClick={() => handleReject(task)}
-                    disabled={isRejecting || isApproving}
-                    className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-amber-700 dark:text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 transition-all disabled:opacity-50"
+                    disabled={isRejecting || isApproving || !(reviewNotes[task.id] || '').trim()}
+                    title={!(reviewNotes[task.id] || '').trim() ? 'Escribe el motivo arriba para habilitar Solicitar Ajustes' : 'Devolver a En Progreso con los cambios solicitados'}
+                    className="w-full sm:w-auto flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-amber-700 dark:text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>{isRejecting ? 'Devolviendo...' : 'Solicitar Ajustes (Rechazar)'}</span>

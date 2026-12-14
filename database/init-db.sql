@@ -25,6 +25,7 @@ CREATE TABLE users (
     avatar_url TEXT,
     custom_avatar TEXT,
     email VARCHAR(255),
+    welcome_email_sent BOOLEAN DEFAULT FALSE,
     bio TEXT DEFAULT 'Full-Stack Developer en GitFlow',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -111,6 +112,7 @@ CREATE TABLE commits (
     author_name VARCHAR(100) NOT NULL,
     url TEXT,
     is_faulty BOOLEAN DEFAULT FALSE,
+    fault_reason TEXT,
     timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 

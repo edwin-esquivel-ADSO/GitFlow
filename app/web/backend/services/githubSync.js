@@ -215,15 +215,27 @@ async function syncProjectWithGitHub(projectId, { force = false, io = null } = {
 
     const rawCommitsToProcess = [];
 
-    // 2. Fetch commits from each branch
-    for (const branch of branches) {
-      try {
-        const commitsRes = await axios.get(
-          `https://api.github.com/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=30`,
-          { headers, timeout: 6000 }
-        );
+    // 2 & 3. Fetch branch commits and Pull Requests concurrently for low latency
+    const branchPromises = branches.map(branch =>
+      axios.get(
+        `https://api.github.com/repos/${repo}/commits?sha=${encodeURIComponent(branch)}&per_page=30`,
+        { headers, timeout: 4500 }
+      ).then(res => ({ branch, data: res.data }))
+    );
+
+    const [branchResults, pullsResult] = await Promise.all([
+      Promise.allSettled(branchPromises),
+      axios.get(
+        `https://api.github.com/repos/${repo}/pulls?state=all&per_page=15`,
+        { headers, timeout: 4500 }
+      ).then(r => ({ ok: true, data: r.data })).catch(err => ({ ok: false, err }))
+    ]);
+
+    for (let i = 0; i < branchResults.length; i++) {
+      const r = branchResults[i];
+      if (r.status === 'fulfilled') {
         branchesScanned++;
-        const list = Array.isArray(commitsRes.data) ? commitsRes.data : [];
+        const list = Array.isArray(r.value.data) ? r.value.data : [];
         for (const item of list) {
           const shortHash = String(item.sha || '').substring(0, 7).toLowerCase();
           if (shortHash && !seenShasInRepo.has(shortHash)) {
@@ -231,21 +243,16 @@ async function syncProjectWithGitHub(projectId, { force = false, io = null } = {
             rawCommitsToProcess.push(item);
           }
         }
-      } catch (err) {
-        if (branch === branches[0]) {
-          warnings.push(`${repo}@${branch}: ${err.response ? `HTTP ${err.response.status}` : err.message}`);
-        }
+      } else if (i === 0) {
+        const err = r.reason;
+        warnings.push(`${repo}@${branches[0]}: ${err?.response ? `HTTP ${err.response.status}` : err?.message}`);
       }
     }
 
-    // 3. Fetch Pull Requests (open & closed/merged)
-    try {
-      const pullsRes = await axios.get(
-        `https://api.github.com/repos/${repo}/pulls?state=all&per_page=15`,
-        { headers, timeout: 6000 }
-      );
-      const pulls = Array.isArray(pullsRes.data) ? pullsRes.data : [];
-      let openPrCommitsFetched = 0;
+    // 3. Process Pull Requests (open & closed/merged) and fetch open PR commits concurrently
+    if (pullsResult.ok) {
+      const pulls = Array.isArray(pullsResult.data) ? pullsResult.data : [];
+      const openPrs = [];
 
       for (const pr of pulls) {
         const linkedTaskIds = extractTaskIds(`${pr.title || ''} ${pr.body || ''} ${pr.head?.ref || ''}`)
@@ -267,15 +274,23 @@ async function syncProjectWithGitHub(projectId, { force = false, io = null } = {
           linked_task_ids: linkedTaskIds
         });
 
-        // Also pull commits from up to 3 open PRs (e.g., from forks) so they are visible before merge
-        if (pr.state === 'open' && openPrCommitsFetched < 3) {
-          openPrCommitsFetched++;
-          try {
-            const prCommitsRes = await axios.get(
+        if (pr.state === 'open' && openPrs.length < 3) {
+          openPrs.push(pr);
+        }
+      }
+
+      if (openPrs.length > 0) {
+        const openPrCommits = await Promise.allSettled(
+          openPrs.map(pr =>
+            axios.get(
               `https://api.github.com/repos/${repo}/pulls/${pr.number}/commits?per_page=30`,
-              { headers, timeout: 5000 }
-            );
-            const prList = Array.isArray(prCommitsRes.data) ? prCommitsRes.data : [];
+              { headers, timeout: 4500 }
+            )
+          )
+        );
+        for (const r of openPrCommits) {
+          if (r.status === 'fulfilled') {
+            const prList = Array.isArray(r.value.data) ? r.value.data : [];
             for (const item of prList) {
               const shortHash = String(item.sha || '').substring(0, 7).toLowerCase();
               if (shortHash && !seenShasInRepo.has(shortHash)) {
@@ -283,12 +298,11 @@ async function syncProjectWithGitHub(projectId, { force = false, io = null } = {
                 rawCommitsToProcess.push(item);
               }
             }
-          } catch (_) {
-            // Non-fatal
           }
         }
       }
-    } catch (err) {
+    } else if (pullsResult.err) {
+      const err = pullsResult.err;
       warnings.push(`${repo} PRs: ${err.response ? `HTTP ${err.response.status}` : err.message}`);
     }
 

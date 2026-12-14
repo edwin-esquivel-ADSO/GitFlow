@@ -538,23 +538,30 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                         </p>
                       )}
 
-                      {/* Active QA Return Banner (Collapsible section for corrections) */}
+                      {/* Active QA Return Banner (Collapsible section clearly labeled for required changes) */}
                       {task.status !== 'DONE' && (task.has_active_qa_return || (task.status === 'IN_PROGRESS' && task.latest_qa_return)) && (
                         <div className="mt-2.5 rounded-xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/40 overflow-hidden text-[11px]">
                           <button
                             type="button"
                             onClick={() => setExpandedQaReturns(prev => ({ ...prev, [task.id]: !prev[task.id] }))}
-                            className="w-full flex items-center justify-between gap-2 p-2 px-2.5 text-left text-amber-800 dark:text-amber-300 font-mono font-bold hover:bg-amber-500/15 transition-colors"
+                            className="w-full p-2 px-2.5 text-left hover:bg-amber-500/15 transition-colors space-y-0.5"
                           >
-                            <span className="truncate">
-                              ↺ Devuelta desde QA · Ronda #{task.current_round || 2}
-                            </span>
-                            <span className="flex items-center gap-1.5 shrink-0 text-[10px] font-normal">
-                              {task.latest_qa_return?.commit_hash && (
-                                <span className="opacity-80">{task.latest_qa_return.commit_hash}</span>
-                              )}
-                              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${expandedQaReturns[task.id] ? 'rotate-180' : ''}`} />
-                            </span>
+                            <div className="flex items-center justify-between gap-2 text-amber-800 dark:text-amber-300 font-mono font-bold">
+                              <span className="truncate">
+                                ↺ Devuelta desde QA — Cambios requeridos (Ronda #{task.current_round || 2})
+                              </span>
+                              <span className="flex items-center gap-1.5 shrink-0 text-[10px] font-normal">
+                                {task.latest_qa_return?.commit_hash && (
+                                  <span className="opacity-80">{task.latest_qa_return.commit_hash}</span>
+                                )}
+                                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${expandedQaReturns[task.id] ? 'rotate-180' : ''}`} />
+                              </span>
+                            </div>
+                            {!expandedQaReturns[task.id] && (task.latest_qa_return?.content || task.completion_notes) && (
+                              <p className="text-[10px] text-amber-900/80 dark:text-amber-100/80 font-sans line-clamp-1">
+                                {task.latest_qa_return?.content || task.completion_notes}
+                              </p>
+                            )}
                           </button>
 
                           {expandedQaReturns[task.id] && (
