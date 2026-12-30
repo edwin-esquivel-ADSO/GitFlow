@@ -667,10 +667,160 @@ async function sendTaskAssignedEmail({
   return { success: true, simulated: true, html: htmlContent, subject };
 }
 
+/**
+ * GitFlow Automated Commit Review Feedback Email (corporate light design)
+ */
+async function sendCommitReviewEmail({
+  email,
+  recipientName,
+  projectName,
+  projectId,
+  commitHash,
+  commitMessage,
+  commitUrl = '',
+  taskId = null,
+  taskTitle = '',
+  status = 'WARN',
+  summary = '',
+  findings = [],
+  engine = 'static'
+}) {
+  if (!email || !email.includes('@')) return { success: false, error: 'Invalid email' };
+
+  const resendApiKey = process.env.RESEND_API_KEY;
+  const resolveNotificationsSender = () => {
+    if (process.env.EMAIL_NOTIFICATIONS_FROM) return process.env.EMAIL_NOTIFICATIONS_FROM;
+    const raw = process.env.EMAIL_FROM || '';
+    const match = raw.match(/<([^>]+)>/);
+    if (match && match[1]) return `GitFlow Notificaciones <${match[1].trim()}>`;
+    if (raw.includes('@')) return `GitFlow Notificaciones <${raw.trim()}>`;
+    return 'GitFlow Notificaciones <onboarding@resend.dev>';
+  };
+  const fromEmail = resolveNotificationsSender();
+
+  const statusLabel = status === 'ISSUE' ? 'Observaciones críticas' : status === 'WARN' ? 'Observaciones por revisar' : 'Sin observaciones';
+  const subject = `Revisión automática de commit ${String(commitHash || '').slice(0, 7)} en ${projectName} - GitFlow`;
+
+  const typeLabelMap = {
+    SECURITY: 'Seguridad',
+    BUG: 'Funcionamiento',
+    TASK_REQUIREMENT: 'Requisito de tarea'
+  };
+
+  const severityStyleMap = {
+    HIGH: { bg: '#FEF2F2', border: '#FECACA', accent: '#DC2626', text: '#991B1B', label: 'Alta' },
+    MEDIUM: { bg: '#FFFBEB', border: '#FDE68A', accent: '#D97706', text: '#92400E', label: 'Media' },
+    LOW: { bg: '#F9FAFB', border: '#E5E7EB', accent: '#4B5563', text: '#374151', label: 'Baja' }
+  };
+
+  const findingsHtml = (findings || [])
+    .slice(0, 10)
+    .map(f => {
+      const sev = severityStyleMap[String(f.severity || 'MEDIUM').toUpperCase()] || severityStyleMap.MEDIUM;
+      const typeLabel = typeLabelMap[String(f.type || 'BUG').toUpperCase()] || 'Revisión';
+      const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '';
+      return `
+        <div style="background-color: ${sev.bg}; border: 1px solid ${sev.border}; border-left: 3px solid ${sev.accent}; border-radius: 6px; padding: 12px 14px; margin-bottom: 10px;">
+          <div style="font-size: 11.5px; font-weight: 600; color: ${sev.text}; margin-bottom: 4px;">
+            ${escapeHtml(typeLabel)} · Prioridad ${escapeHtml(sev.label)}${loc ? ` · ${escapeHtml(loc)}` : ''}
+          </div>
+          <div style="font-size: 13px; color: #111827; line-height: 1.5; margin-bottom: 4px;">
+            <strong>Hallazgo:</strong> ${escapeHtml(f.problem || '')}
+          </div>
+          ${f.howToFix ? `
+            <div style="font-size: 13px; color: #374151; line-height: 1.5;">
+              <strong>Cómo solucionarlo:</strong> ${escapeHtml(f.howToFix)}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    })
+    .join('');
+
+  const htmlContent = `
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="UTF-8"><title>Revisión automática de commit - GitFlow</title></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #F4F5F7; color: #374151; padding: 32px 16px; margin: 0;">
+  <div style="max-width: 600px; margin: 0 auto; background-color: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 10px; overflow: hidden;">
+    <div style="padding: 22px 28px 16px 28px; border-bottom: 1px solid #E5E7EB;">
+      <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #6B7280; margin-bottom: 6px;">
+        GitFlow · Revisión automática de código
+      </div>
+      <h1 style="margin: 0; color: #111827; font-size: 18px; font-weight: 600;">
+        Commit ${escapeHtml(String(commitHash || '').slice(0, 7))} · ${escapeHtml(statusLabel)}
+      </h1>
+      <p style="margin: 6px 0 0 0; color: #6B7280; font-size: 13px;">
+        ${escapeHtml(projectName)}${taskId ? ` · Tarea #${escapeHtml(taskId)}` : ''} · Motor: ${escapeHtml(engine)}
+      </p>
+    </div>
+    <div style="padding: 22px 28px;">
+      <p style="margin: 0 0 10px 0; color: #111827; font-size: 14px;">
+        Hola ${escapeHtml(recipientName || 'Desarrollador')},
+      </p>
+      <p style="margin: 0 0 14px 0; line-height: 1.6; color: #374151; font-size: 14px;">
+        Se revisaron los cambios de tu commit <strong>"${escapeHtml(commitMessage || '')}"</strong>${taskTitle ? ` frente a la tarea <strong>#${escapeHtml(taskId)} ${escapeHtml(taskTitle)}</strong>` : ''}.
+      </p>
+      ${summary ? `
+        <p style="margin: 0 0 16px 0; font-size: 13.5px; color: #374151; line-height: 1.55;">
+          ${escapeHtml(summary)}
+        </p>
+      ` : ''}
+      ${findingsHtml}
+      <div style="margin-top: 20px;">
+        <a href="https://git-flow-nu.vercel.app/projects/${projectId}?tab=telemetry" style="background-color: #1F2937; color: #FFFFFF; padding: 10px 20px; border-radius: 6px; font-weight: 500; text-decoration: none; font-size: 13px; display: inline-block;">
+          Ver detalle en GitFlow
+        </a>
+        ${commitUrl && /^https:\/\//i.test(commitUrl) ? `
+          <a href="${escapeHtml(commitUrl)}" style="color: #2563EB; text-decoration: none; font-size: 13px; font-weight: 500; margin-left: 16px;">
+            Abrir commit en GitHub
+          </a>
+        ` : ''}
+      </div>
+    </div>
+    <div style="background-color: #F9FAFB; padding: 12px 28px; border-top: 1px solid #E5E7EB; font-size: 12px; color: #6B7280;">
+      Revisión preventiva generada automáticamente por GitFlow para apoyar el control de calidad del equipo.
+    </div>
+  </div>
+</body>
+</html>
+  `;
+
+  const textLines = (findings || [])
+    .slice(0, 10)
+    .map(f => `- [${f.type || 'BUG'} / ${f.severity || 'MEDIUM'}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''}: ` : ''}${f.problem} -> Solución: ${f.howToFix || 'Revisar cambio.'}`)
+    .join('\n');
+
+  const textContent = `Revisión automática de commit ${String(commitHash || '').slice(0, 7)} en ${projectName} (${statusLabel})\n\n${summary}\n\n${textLines}\n\nVer en GitFlow: https://git-flow-nu.vercel.app/projects/${projectId}?tab=telemetry`;
+
+  if (process.env.NODE_ENV === 'test' || email.endsWith('@example.com')) {
+    return { success: true, simulated: true, id: 'test-mock-commit-review-id', html: htmlContent, subject };
+  }
+
+  if (resendApiKey) {
+    try {
+      const response = await axios.post('https://api.resend.com/emails', {
+        from: fromEmail, to: [email], subject, html: htmlContent, text: textContent
+      }, {
+        headers: { 'Authorization': `Bearer ${resendApiKey}`, 'Content-Type': 'application/json' },
+        timeout: 8000
+      });
+      console.log(`[Mailer] Commit review email sent to ${email} (ID: ${response.data?.id})`);
+      return { success: true, id: response.data?.id };
+    } catch (err) {
+      console.error('[Mailer Commit Review Error]:', err.response?.data || err.message);
+      return { success: false, error: err.response?.data || err.message, fallback: true };
+    }
+  }
+
+  return { success: true, simulated: true, html: htmlContent, subject };
+}
+
 module.exports = {
   sendSecurityWelcomeEmail,
   sendRoomCreatedEmail,
   sendRoomJoinedEmail,
   sendRoomDigestEmail,
-  sendTaskAssignedEmail
+  sendTaskAssignedEmail,
+  sendCommitReviewEmail
 };

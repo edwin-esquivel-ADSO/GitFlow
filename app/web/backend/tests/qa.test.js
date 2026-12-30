@@ -101,3 +101,60 @@ test('Room Digest Mailer: Formats corporate light inactivity digest without dark
   assert.ok(valid.html.includes('Estado actual de la sala'));
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(valid.subject));
 });
+
+test('Commit Reviewer: Masks secrets and flags static security/bug issues accurately', () => {
+  const { maskSecrets, runStaticChecks } = require('../services/commitReviewer');
+
+  const masked = maskSecrets('const t = "ghp_1234567890abcdefghij12345"; const d = "postgresql://user:pass@host/db";');
+  assert.ok(masked.includes('ghp_[REDACTED]'));
+  assert.ok(masked.includes('postgresql://[REDACTED]'));
+
+  const findings = runStaticChecks([
+    {
+      filename: 'src/auth.js',
+      patch: '@@ -1,2 +1,3 @@\n const a = 1;\n+const x = eval(userInput);\n+debugger;'
+    },
+    {
+      filename: 'src/security.js',
+      patch: '@@ -1,1 +1,1 @@\n+// fail-closed validation handled properly'
+    }
+  ]);
+  assert.strictEqual(findings.length, 2);
+  assert.strictEqual(findings[0].type, 'SECURITY');
+  assert.strictEqual(findings[0].file, 'src/auth.js');
+  assert.strictEqual(findings[1].type, 'BUG');
+});
+
+test('Task Assigned & Commit Review Mailers: Produce clean light corporate HTML', async () => {
+  const { sendTaskAssignedEmail, sendCommitReviewEmail } = require('../utils/mailer');
+  const tMail = await sendTaskAssignedEmail({
+    email: 'dev@example.com',
+    recipientName: 'Jose',
+    assignedByUsername: 'edwin-esquivel-ADSO',
+    projectName: 'Qash',
+    projectId: 4,
+    taskId: 28,
+    taskTitle: 'Revisar historial móvil',
+    priority: 'HIGH',
+    instructions: '1. Corregir filtro.'
+  });
+  assert.strictEqual(tMail.success, true);
+  assert.ok(tMail.html.includes('#F4F5F7'));
+
+  const rMail = await sendCommitReviewEmail({
+    email: 'dev@example.com',
+    recipientName: 'Jose',
+    projectName: 'Qash',
+    projectId: 4,
+    commitHash: 'abc1234',
+    commitMessage: 'feat: prueba',
+    status: 'ISSUE',
+    summary: 'Se encontró un hallazgo de seguridad.',
+    engine: 'static',
+    findings: [
+      { type: 'SECURITY', severity: 'HIGH', file: 'src/api.js', line: 10, problem: 'Uso de eval()', howToFix: 'Usar JSON.parse()' }
+    ]
+  });
+  assert.strictEqual(rMail.success, true);
+  assert.ok(rMail.html.includes('Cómo solucionarlo:'));
+});

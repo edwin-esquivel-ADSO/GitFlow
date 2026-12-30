@@ -20,6 +20,7 @@ const {
 } = require('../services/activityDigest');
 const { getRoomAccess } = require('../utils/roomAccess');
 const { calculateImpactScore } = require('../utils/scoring');
+const { reviewCommit, getProjectCommitReviewsMap } = require('../services/commitReviewer');
 
 const router = express.Router();
 
@@ -1922,20 +1923,25 @@ router.get('/projects/:id/commit-health', optionalToken, async (req, res) => {
       });
     }
 
-    const commitsRes = await db.query('SELECT * FROM commits WHERE project_id = $1 ORDER BY timestamp DESC', [projectId]);
+    const [commitsRes, reviewsMap] = await Promise.all([
+      db.query('SELECT * FROM commits WHERE project_id = $1 ORDER BY timestamp DESC', [projectId]),
+      getProjectCommitReviewsMap(projectId)
+    ]);
     const commits = commitsRes.rows;
 
-    // Evaluate health of each commit using verifiable DB / CI flags (avoid substring false-positives like "fail-closed")
+    // Evaluate health of each commit using verifiable DB / CI flags + attached automated code review
     const evaluatedCommits = commits.map(c => {
       const isFaulty = c.is_faulty === true;
       const faultReason = isFaulty
         ? (c.fault_reason && String(c.fault_reason).trim()) || 'Reportado manualmente como commit con falla en auditoría del equipo.'
         : null;
+      const review = reviewsMap.get(String(c.hash || '').toLowerCase()) || null;
       return {
         ...c,
         is_faulty: isFaulty,
         fault_reason: faultReason,
-        health_status: isFaulty ? 'FAULTY' : 'HEALTHY'
+        health_status: isFaulty ? 'FAULTY' : 'HEALTHY',
+        review
       };
     });
 
@@ -1955,6 +1961,73 @@ router.get('/projects/:id/commit-health', optionalToken, async (req, res) => {
   } catch (error) {
     console.error('[Commit Health Error]:', error.message);
     res.status(500).json({ error: 'Error al evaluar salud de commits.' });
+  }
+});
+
+/**
+ * GET /api/projects/:id/commit-reviews
+ * Returns stored automated commit reviews for this room.
+ */
+router.get('/projects/:id/commit-reviews', authenticateToken, async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
+    const reviewsRes = await db.query(
+      'SELECT * FROM commit_reviews WHERE project_id = $1 ORDER BY created_at DESC LIMIT 50',
+      [projectId]
+    );
+    res.json({ success: true, reviews: reviewsRes.rows, aiEnabled: Boolean(process.env.GEMINI_API_KEY) });
+  } catch (error) {
+    console.error('[API Commit Reviews Error]:', error.message);
+    res.status(500).json({ error: 'Error al consultar revisiones automáticas.' });
+  }
+});
+
+/**
+ * POST /api/projects/:id/commits/:hash/review
+ * Runs hybrid static + optional Gemini AI review on demand for a commit.
+ */
+router.post('/projects/:id/commits/:hash/review', authenticateToken, async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
+    const { hash } = req.params;
+    const notifyAuthor = req.body?.notifyAuthor !== false;
+    const review = await reviewCommit({
+      projectId,
+      commitHash: hash,
+      triggerEmail: notifyAuthor
+    });
+
+    if (!review) {
+      return res.status(404).json({ error: 'Commit no encontrado en esta sala.' });
+    }
+
+    res.json({
+      success: true,
+      review,
+      aiEnabled: Boolean(process.env.GEMINI_API_KEY),
+      message: review.findings?.length > 0
+        ? `Revisión completada: ${review.findings.length} observación(es) detectada(s).`
+        : 'Revisión completada sin alertas de seguridad ni errores.'
+    });
+  } catch (error) {
+    console.error('[API Manual Commit Review Error]:', error.message);
+    res.status(500).json({ error: 'Error al analizar el commit.' });
   }
 });
 

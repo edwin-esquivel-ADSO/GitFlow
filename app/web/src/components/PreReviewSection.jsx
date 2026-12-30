@@ -31,6 +31,7 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
   const { showToast, confirm } = useUIFeedback();
   const [tasks, setTasks] = useState([]);
   const [pullRequests, setPullRequests] = useState([]);
+  const [commitReviewsMap, setCommitReviewsMap] = useState({});
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState({});
   const [reviewNotes, setReviewNotes] = useState({});
@@ -43,9 +44,10 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
     try {
       const headers = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const [tasksRes, ghRes] = await Promise.all([
+      const [tasksRes, ghRes, revRes] = await Promise.all([
         fetch(`/api/projects/${projectId}/tasks`, { headers }),
-        fetch(`/api/projects/${projectId}/github-activity`, { headers }).catch(() => null)
+        fetch(`/api/projects/${projectId}/github-activity`, { headers }).catch(() => null),
+        fetch(`/api/projects/${projectId}/commit-reviews`, { headers }).catch(() => null)
       ]);
       const data = await tasksRes.json();
       if (data.success) {
@@ -55,6 +57,16 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
         const ghData = await ghRes.json().catch(() => null);
         if (ghData?.success && Array.isArray(ghData.pullRequests)) {
           setPullRequests(ghData.pullRequests);
+        }
+      }
+      if (revRes && revRes.ok) {
+        const revData = await revRes.json().catch(() => null);
+        if (revData?.success && Array.isArray(revData.reviews)) {
+          const map = {};
+          for (const r of revData.reviews) {
+            if (r.commit_hash) map[String(r.commit_hash).toLowerCase()] = r;
+          }
+          setCommitReviewsMap(map);
         }
       }
     } catch (err) {
@@ -475,24 +487,54 @@ export default function PreReviewSection({ projectId = 1, onSwitchToKanban, onSw
                     </div>
                     {Array.isArray(task.commits) && task.commits.length > 0 && (
                       <div className="space-y-1.5">
-                        {task.commits.map(c => (
-                          <div key={c.id || c.hash} className="flex items-center justify-between gap-2 text-xs bg-white/70 dark:bg-dark-950/70 px-2.5 py-1.5 rounded-xl border border-emerald-500/20">
-                            <div className="min-w-0 truncate">
-                              <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{c.message}</span>
-                              <span className="text-[10px] font-mono text-slate-500 ml-2">@{c.author_name || 'dev'}</span>
+                        {task.commits.map(c => {
+                          const review = commitReviewsMap[String(c.hash || '').toLowerCase()];
+                          return (
+                          <div key={c.id || c.hash} className="space-y-1.5 bg-white/70 dark:bg-dark-950/70 px-2.5 py-1.5 rounded-xl border border-emerald-500/20">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <div className="min-w-0 truncate">
+                                <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{c.message}</span>
+                                <span className="text-[10px] font-mono text-slate-500 ml-2">@{c.author_name || 'dev'}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {review && (
+                                  <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${
+                                    review.status === 'ISSUE'
+                                      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                      : review.status === 'WARN'
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                  }`}>
+                                    {review.status === 'OK' ? 'Scan OK' : `${review.findings?.length || 1} alerta(s)`}
+                                  </span>
+                                )}
+                                <a
+                                  href={c.url || '#'}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-mono text-[10px] font-bold hover:bg-cyan-500/20"
+                                  title="Ver commit en GitHub"
+                                >
+                                  <span>{c.hash}</span>
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              </div>
                             </div>
-                            <a
-                              href={c.url || '#'}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-mono text-[10px] font-bold hover:bg-cyan-500/20"
-                              title="Ver commit en GitHub"
-                            >
-                              <span>{c.hash}</span>
-                              <ExternalLink className="w-2.5 h-2.5" />
-                            </a>
+                            {review && Array.isArray(review.findings) && review.findings.length > 0 && (
+                              <div className="space-y-1 pl-2 border-l-2 border-amber-500/40 text-[10.5px]">
+                                {review.findings.slice(0, 3).map((f, idx) => (
+                                  <div key={idx} className="text-slate-700 dark:text-slate-300">
+                                    <span className="font-mono font-bold text-amber-700 dark:text-amber-400">
+                                      [{f.type}] {f.file ? `${f.file}${f.line ? `:${f.line}` : ''}: ` : ''}
+                                    </span>
+                                    <span>{f.problem}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>

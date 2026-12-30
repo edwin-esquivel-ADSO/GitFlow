@@ -4,6 +4,7 @@
 -- =============================================================================
 
 -- Clean up existing tables if resetting schema
+DROP TABLE IF EXISTS commit_reviews CASCADE;
 DROP TABLE IF EXISTS room_activity_queue CASCADE;
 DROP TABLE IF EXISTS task_qa_events CASCADE;
 DROP TABLE IF EXISTS project_documents CASCADE;
@@ -176,6 +177,28 @@ CREATE TABLE room_activity_queue (
 );
 
 CREATE INDEX idx_room_activity_pending ON room_activity_queue(project_id, emailed_at, created_at);
+
+-- -----------------------------------------------------------------------------
+-- 9. COMMIT REVIEWS TABLE (AUTOMATED STATIC + AI CODE/SECURITY/TASK REVIEWER)
+-- -----------------------------------------------------------------------------
+CREATE TABLE commit_reviews (
+    id SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    commit_id INTEGER REFERENCES commits(id) ON DELETE SET NULL,
+    task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+    commit_hash VARCHAR(64) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'OK' CHECK (status IN ('OK', 'WARN', 'ISSUE')),
+    engine VARCHAR(40) NOT NULL DEFAULT 'static',
+    summary TEXT,
+    findings JSONB NOT NULL DEFAULT '[]'::jsonb,
+    author_email VARCHAR(255),
+    emailed_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(project_id, commit_hash)
+);
+
+CREATE INDEX idx_commit_reviews_project ON commit_reviews(project_id);
+CREATE INDEX idx_commit_reviews_task ON commit_reviews(task_id);
 
 -- -----------------------------------------------------------------------------
 -- SEED DATA - INITIAL DEMO RECORD

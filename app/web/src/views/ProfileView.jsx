@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useUIFeedback } from '../context/UIFeedbackContext';
 import Sidebar from '../components/Sidebar';
@@ -29,7 +30,14 @@ const AVATAR_PRESETS = [
 ];
 
 export default function ProfileView() {
-  const { user, token } = useAuth();
+  const { user, token, loading: authLoading } = useAuth();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!authLoading && !token) {
+      navigate('/login', { replace: true });
+    }
+  }, [authLoading, token, navigate]);
   const [profileData, setProfileData] = useState(() => ({
     id: user?.id || null,
     username: user?.username || '',
@@ -257,10 +265,10 @@ export default function ProfileView() {
       />
 
       {/* Main Profile Area: Fully Responsive on any screen and zoom level */}
-      <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-6 pb-24 md:pb-8">
+      <main className="flex-1 min-w-0 max-w-5xl w-full mx-auto p-4 sm:p-6 lg:p-8 space-y-6 pb-24 md:pb-8">
         
         {/* Profile Card Header */}
-        <div className="p-5 sm:p-8 rounded-3xl glass-panel border border-slate-200 dark:border-slate-800 bg-white dark:bg-dark-900/60 shadow-sm relative overflow-hidden">
+        <div className="p-5 sm:p-8 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-dark-900/80 shadow-sm relative overflow-hidden">
           
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 relative z-10">
             <div className="flex items-center gap-4 sm:gap-5 flex-wrap sm:flex-nowrap">

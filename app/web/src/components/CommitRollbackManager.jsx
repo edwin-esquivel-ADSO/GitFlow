@@ -31,6 +31,8 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
   const [errorMsg, setErrorMsg] = useState(null);
   const [restoring, setRestoring] = useState(false);
   const [showExplainer, setShowExplainer] = useState(false);
+  const [reviewingHash, setReviewingHash] = useState(null);
+  const [expandedReviews, setExpandedReviews] = useState({});
 
   const defaultRepo = project?.github_repos?.[0] || project?.github_repo || 'edwin-esquivel-ADSO/GitFlow';
 
@@ -101,6 +103,37 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
       showToast('Error de conexión al restaurar.', 'error');
     } finally {
       setRestoring(false);
+    }
+  };
+
+  // Run on-demand automated static + optional Gemini AI review for a commit
+  const handleReviewCommit = async (commitHash) => {
+    setReviewingHash(commitHash);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/commits/${commitHash}/review`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({ notifyAuthor: true })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const status = data.review?.status;
+        showToast(
+          data.message || 'Revisión completada.',
+          status === 'ISSUE' ? 'error' : status === 'WARN' ? 'warning' : 'success'
+        );
+        setExpandedReviews(prev => ({ ...prev, [commitHash]: true }));
+        fetchHealth();
+      } else {
+        showToast(data.error || 'No se pudo analizar el commit.', 'error');
+      }
+    } catch (err) {
+      showToast('Error de conexión al analizar el commit.', 'error');
+    } finally {
+      setReviewingHash(null);
     }
   };
 
@@ -399,11 +432,64 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
                           Dañino / Falla
                         </span>
                       )}
+                      {c.review && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedReviews(prev => ({ ...prev, [c.hash]: !prev[c.hash] }))}
+                          className={`text-[10px] font-mono px-1.5 py-0.2 rounded border font-bold shrink-0 cursor-pointer ${
+                            c.review.status === 'ISSUE'
+                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30'
+                              : c.review.status === 'WARN'
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30'
+                              : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                          }`}
+                          title="Ver detalle de la revisión automática"
+                        >
+                          {c.review.status === 'ISSUE'
+                            ? `Revisión: ${c.review.findings?.length || 1} alerta(s)`
+                            : c.review.status === 'WARN'
+                            ? `Revisión: ${c.review.findings?.length || 1} aviso(s)`
+                            : 'Revisión OK'}
+                        </button>
+                      )}
                     </div>
                     {c.is_faulty && c.fault_reason && (
                       <p className="text-[11px] font-mono text-rose-600 dark:text-rose-300 mt-0.5 break-words" title={c.fault_reason}>
                         Motivo: {c.fault_reason}
                       </p>
+                    )}
+                    {c.review && expandedReviews[c.hash] && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-white dark:bg-dark-900 border border-slate-200 dark:border-slate-700 space-y-1.5 text-[11px]">
+                        <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-500">
+                          <span>Motor: {c.review.engine}</span>
+                          {c.review.emailed_at && <span className="text-emerald-600 dark:text-emerald-400">Correo enviado</span>}
+                        </div>
+                        {c.review.summary && (
+                          <p className="text-slate-700 dark:text-slate-300 leading-relaxed">{c.review.summary}</p>
+                        )}
+                        {Array.isArray(c.review.findings) && c.review.findings.length > 0 && (
+                          <div className="space-y-1.5 pt-1">
+                            {c.review.findings.map((f, fIdx) => (
+                              <div
+                                key={`${c.hash}-f-${fIdx}`}
+                                className={`p-2 rounded-lg border text-[10.5px] space-y-0.5 ${
+                                  f.severity === 'HIGH'
+                                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-800 dark:text-rose-200'
+                                    : f.severity === 'MEDIUM'
+                                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-900 dark:text-amber-200'
+                                    : 'bg-slate-100 dark:bg-dark-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                <div className="font-mono font-bold">
+                                  {f.type} · {f.severity}{f.file ? ` · ${f.file}${f.line ? `:${f.line}` : ''}` : ''}
+                                </div>
+                                <div>{f.problem}</div>
+                                {f.howToFix && <div className="opacity-90"><strong>Solución:</strong> {f.howToFix}</div>}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     )}
                     <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 block mt-0.5 truncate">
                       @{c.author_name} • {new Date(c.timestamp).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}
@@ -411,7 +497,17 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center flex-wrap justify-end">
+                  <button
+                    type="button"
+                    onClick={() => handleReviewCommit(c.hash)}
+                    disabled={reviewingHash === c.hash}
+                    className="text-[10px] font-mono px-2 py-1 rounded-lg border bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border-cyan-500/30 hover:bg-cyan-500/20 disabled:opacity-50"
+                    title="Analizar diff, seguridad y requisitos de tarea"
+                  >
+                    {reviewingHash === c.hash ? 'Analizando...' : 'Analizar'}
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => handleToggleFaulty(c.hash, c.is_faulty)}

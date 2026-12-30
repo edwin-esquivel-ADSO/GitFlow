@@ -8,6 +8,7 @@ const {
   syncProjectWithGitHub
 } = require('../services/githubSync');
 const { recordRoomActivity } = require('../services/activityDigest');
+const { reviewCommit } = require('../services/commitReviewer');
 
 const router = express.Router();
 
@@ -259,6 +260,16 @@ router.post('/github', async (req, res) => {
             summary: `Push GitHub ${commitHash}${taskId ? ` (#${taskId})` : ''}: "${firstLineMsg}"`,
             metadata: { hash: commitHash, taskId }
           }).catch(() => {});
+
+          // Automatic hybrid static + optional Gemini AI review (non-blocking, max 3 latest commits per push)
+          if (processed.length <= 3) {
+            reviewCommit({
+              projectId,
+              commitHash,
+              repo: repoFullName,
+              triggerEmail: true
+            }).catch(err => console.warn('[Webhook Auto-Review Warn]:', err.message));
+          }
 
           if (io) {
             const eventPayload = {
