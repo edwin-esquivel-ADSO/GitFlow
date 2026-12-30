@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { useUIFeedback } from '../context/UIFeedbackContext';
@@ -896,10 +897,10 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
         })}
       </div>
 
-      {/* Commit Linking & Inspection Modal with Multi-Repo Autonomous Support */}
-      {commitModal.isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-dark-950/80 backdrop-blur-md animate-fade-in font-sans">
-          <div className="glass-panel w-full max-w-md p-5 sm:p-6 rounded-3xl border border-slate-300 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 animate-scale-up space-y-4 max-h-[90vh] overflow-y-auto">
+      {/* Commit Linking & Inspection Modal (Portaled to body for reliable mobile positioning) */}
+      {commitModal.isOpen && createPortal(
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-slate-900/25 dark:bg-black/55 backdrop-blur-[2px] animate-fade-in font-sans">
+          <div className="w-full max-w-md p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 animate-modal-pop space-y-4 max-h-[88vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <GitCommit className="w-4 h-4 text-brand-cyan" />
@@ -1048,13 +1049,14 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
 
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* New Task Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-dark-950/80 backdrop-blur-sm animate-fade-in font-sans">
-          <div className="glass-panel w-full max-w-lg p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-300 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 max-h-[92vh] overflow-y-auto">
+      {/* New Task Modal (Portaled to body so it always centers immediately on mobile viewports) */}
+      {isModalOpen && createPortal(
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-slate-900/25 dark:bg-black/55 backdrop-blur-[2px] animate-fade-in font-sans">
+          <div className="w-full max-w-lg p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 animate-modal-pop max-h-[88vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Plus className="w-5 h-5 text-brand-cyan" />
@@ -1154,13 +1156,14 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* Edit Instructions Modal */}
-      {editingInstructionsTask && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-dark-950/80 backdrop-blur-sm animate-fade-in font-sans">
-          <div className="glass-panel w-full max-w-lg p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-300 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 max-h-[92vh] overflow-y-auto">
+      {/* Edit Instructions Modal (Portaled to body for reliable mobile positioning) */}
+      {editingInstructionsTask && createPortal(
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 bg-slate-900/25 dark:bg-black/55 backdrop-blur-[2px] animate-fade-in font-sans">
+          <div className="w-full max-w-lg p-4 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 animate-modal-pop max-h-[88vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-200 dark:border-slate-800">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <ListChecks className="w-4 h-4 text-cyan-600 dark:text-brand-cyan" />
@@ -1234,7 +1237,8 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
     </div>

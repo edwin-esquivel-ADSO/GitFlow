@@ -1,7 +1,7 @@
 const express = require('express');
 const db = require('../db');
 const { authenticateToken, optionalToken } = require('../middleware/auth');
-const { sendRoomCreatedEmail, sendRoomJoinedEmail } = require('../utils/mailer');
+const { sendRoomCreatedEmail, sendRoomJoinedEmail, sendTaskAssignedEmail } = require('../utils/mailer');
 const {
   syncProjectWithGitHub,
   upsertCommitRecord,
@@ -459,26 +459,17 @@ router.post('/projects/join', authenticateToken, async (req, res) => {
       });
     }
 
-    // Add user as MEMBER
+    // Add user as MEMBER (send welcome-to-room email ONLY on the first join, never again if already member)
     const addQuery = `
       INSERT INTO project_members (project_id, user_id, role)
       VALUES ($1, $2, 'MEMBER')
       ON CONFLICT (project_id, user_id) DO NOTHING
       RETURNING *
     `;
-    await db.query(addQuery, [matchedProject.id, req.user.id]);
+    const addRes = await db.query(addQuery, [matchedProject.id, req.user.id]);
+    const isFirstJoin = addRes.rows.length > 0 && Number(matchedProject.owner_id) !== Number(req.user.id);
 
-    // Send room joined confirmation email asynchronously
-    const joinEmail = req.user.email;
-    if (joinEmail) {
-      sendRoomJoinedEmail({
-        email: joinEmail,
-        username: req.user.username,
-        name: req.user.name,
-        projectName: matchedProject.name,
-        role: 'MEMBER'
-      }).catch(e => console.warn('[Room Joined Mailer Warn]:', e.message));
-    } else {
+    if (isFirstJoin) {
       db.query('SELECT email, name, username FROM users WHERE id = $1', [req.user.id])
         .then(uRes => {
           if (uRes.rows[0]?.email) {
@@ -652,8 +643,8 @@ router.post('/projects/:id/tasks', authenticateToken, async (req, res) => {
       });
     }
 
-    // Assignee details
-    const uRes = await db.query('SELECT username, name, avatar_url, custom_avatar FROM users WHERE id = $1', [createdTask.assigned_to_user_id]);
+    // Assignee details (including email for immediate assignment notification)
+    const uRes = await db.query('SELECT username, name, email, avatar_url, custom_avatar FROM users WHERE id = $1', [createdTask.assigned_to_user_id]);
     const assignedUser = uRes.rows[0];
 
     const [fullTask] = await attachTaskMetadata(projectId, [{
@@ -663,6 +654,22 @@ router.post('/projects/:id/tasks', authenticateToken, async (req, res) => {
       assigned_avatar_url: assignedUser ? (assignedUser.custom_avatar || assignedUser.avatar_url) : null,
       commits_count: 0
     }]);
+
+    // Send immediate email when a task is assigned to another teammate
+    if (assignedUser?.email && Number(createdTask.assigned_to_user_id) !== Number(currentUserId)) {
+      sendTaskAssignedEmail({
+        email: assignedUser.email,
+        recipientName: assignedUser.name || assignedUser.username,
+        assignedByUsername: req.user.username,
+        projectName: access.project?.name || 'GitFlow',
+        projectId,
+        taskId: createdTask.id,
+        taskTitle: createdTask.title,
+        priority: createdTask.priority,
+        description: createdTask.description,
+        instructions: createdTask.instructions
+      }).catch(e => console.warn('[Task Assigned Mailer Warn]:', e.message));
+    }
 
     recordRoomActivity({
       projectId,

@@ -555,9 +555,122 @@ async function sendRoomDigestEmail({
   return { success: true, simulated: true, html: htmlContent, subject };
 }
 
+/**
+ * GitFlow Immediate Task Assigned Email (corporate light design)
+ */
+async function sendTaskAssignedEmail({
+  email,
+  recipientName,
+  assignedByUsername,
+  projectName,
+  projectId,
+  taskId,
+  taskTitle,
+  priority = 'MEDIUM',
+  description = '',
+  instructions = ''
+}) {
+  if (!email || !email.includes('@')) return { success: false, error: 'Invalid email' };
+
+  const resendApiKey = process.env.RESEND_API_KEY;
+  const resolveNotificationsSender = () => {
+    if (process.env.EMAIL_NOTIFICATIONS_FROM) return process.env.EMAIL_NOTIFICATIONS_FROM;
+    const raw = process.env.EMAIL_FROM || '';
+    const match = raw.match(/<([^>]+)>/);
+    if (match && match[1]) return `GitFlow Notificaciones <${match[1].trim()}>`;
+    if (raw.includes('@')) return `GitFlow Notificaciones <${raw.trim()}>`;
+    return 'GitFlow Notificaciones <onboarding@resend.dev>';
+  };
+  const fromEmail = resolveNotificationsSender();
+
+  const priorityLabel = {
+    URGENT: 'Urgente',
+    HIGH: 'Alta',
+    MEDIUM: 'Media',
+    LOW: 'Baja'
+  }[String(priority || '').toUpperCase()] || 'Media';
+
+  const subject = `Nueva tarea asignada (#${taskId}) en ${projectName} - GitFlow`;
+
+  const htmlContent = `
+<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="UTF-8"><title>Nueva tarea asignada - GitFlow</title></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #F4F5F7; color: #374151; padding: 32px 16px; margin: 0;">
+  <div style="max-width: 600px; margin: 0 auto; background-color: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 10px; overflow: hidden;">
+    <div style="padding: 22px 28px 16px 28px; border-bottom: 1px solid #E5E7EB;">
+      <div style="font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #6B7280; margin-bottom: 6px;">
+        GitFlow · Asignación de tarea
+      </div>
+      <h1 style="margin: 0; color: #111827; font-size: 18px; font-weight: 600;">
+        #${escapeHtml(taskId)} ${escapeHtml(taskTitle)}
+      </h1>
+      <p style="margin: 6px 0 0 0; color: #6B7280; font-size: 13px;">
+        Proyecto: ${escapeHtml(projectName)} · Prioridad: ${escapeHtml(priorityLabel)}
+      </p>
+    </div>
+    <div style="padding: 22px 28px;">
+      <p style="margin: 0 0 12px 0; color: #111827; font-size: 14px;">
+        Hola ${escapeHtml(recipientName || 'Integrante')},
+      </p>
+      <p style="margin: 0 0 16px 0; line-height: 1.6; color: #374151; font-size: 14px;">
+        <strong>@${escapeHtml(assignedByUsername || 'equipo')}</strong> te asignó esta tarea en <strong>${escapeHtml(projectName)}</strong>.
+      </p>
+      ${description ? `
+        <div style="background-color: #FAFAFA; border: 1px solid #E5E7EB; border-radius: 6px; padding: 12px 14px; margin-bottom: 12px; font-size: 13px; color: #374151; line-height: 1.55;">
+          <strong style="color: #111827; display: block; margin-bottom: 4px;">Descripción</strong>
+          ${escapeHtml(description)}
+        </div>
+      ` : ''}
+      ${instructions ? `
+        <div style="background-color: #F9FAFB; border: 1px solid #E5E7EB; border-left: 3px solid #2563EB; border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; font-size: 13px; color: #374151; line-height: 1.55; white-space: pre-line;">
+          <strong style="color: #111827; display: block; margin-bottom: 4px;">Instrucciones iniciales</strong>
+          ${escapeHtml(instructions)}
+        </div>
+      ` : ''}
+      <div style="margin-top: 20px;">
+        <a href="https://git-flow-nu.vercel.app/projects/${projectId}?tab=kanban" style="background-color: #1F2937; color: #FFFFFF; padding: 10px 20px; border-radius: 6px; font-weight: 500; text-decoration: none; font-size: 13px; display: inline-block;">
+          Ver tarea en GitFlow
+        </a>
+      </div>
+    </div>
+    <div style="background-color: #F9FAFB; padding: 12px 28px; border-top: 1px solid #E5E7EB; font-size: 12px; color: #6B7280;">
+      Notificación automática inmediata de GitFlow.
+    </div>
+  </div>
+</body>
+</html>
+  `;
+
+  const textContent = `Nueva tarea asignada (#${taskId}) en ${projectName}: ${taskTitle}\nAsignada por @${assignedByUsername || 'equipo'} | Prioridad: ${priorityLabel}\n\nVer tablero: https://git-flow-nu.vercel.app/projects/${projectId}?tab=kanban`;
+
+  if (process.env.NODE_ENV === 'test' || email.endsWith('@example.com')) {
+    return { success: true, simulated: true, id: 'test-mock-task-assigned-id', html: htmlContent, subject };
+  }
+
+  if (resendApiKey) {
+    try {
+      const response = await axios.post('https://api.resend.com/emails', {
+        from: fromEmail, to: [email], subject, html: htmlContent, text: textContent
+      }, {
+        headers: { 'Authorization': `Bearer ${resendApiKey}`, 'Content-Type': 'application/json' },
+        timeout: 8000
+      });
+      console.log(`[Mailer] Task assigned email sent to ${email} (ID: ${response.data?.id})`);
+      return { success: true, id: response.data?.id };
+    } catch (err) {
+      console.error('[Mailer Task Assigned Error]:', err.response?.data || err.message);
+      return { success: false, error: err.response?.data || err.message, fallback: true };
+    }
+  }
+
+  return { success: true, simulated: true, html: htmlContent, subject };
+}
+
 module.exports = {
   sendSecurityWelcomeEmail,
   sendRoomCreatedEmail,
   sendRoomJoinedEmail,
-  sendRoomDigestEmail
+  sendRoomDigestEmail,
+  sendTaskAssignedEmail
 };
