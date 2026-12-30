@@ -182,7 +182,10 @@ async function runGeminiReview({ commitHash, commitMessage, task, diffText, stat
     diffText.slice(0, MAX_PATCH_CHARS)
   ].filter(Boolean).join('\n');
 
-  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  const configuredModel = (process.env.GEMINI_MODEL || '').trim();
+  const modelsToTry = Array.from(
+    new Set([configuredModel, 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean))
+  );
   let lastError = null;
 
   for (const model of modelsToTry) {
