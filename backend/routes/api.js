@@ -2056,13 +2056,14 @@ router.post('/projects/:id/rollback', authenticateToken, async (req, res) => {
  */
 router.get('/cron/digest', async (req, res) => {
   try {
+    const isProd = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1' || process.env.VERCEL_ENV === 'production';
     const cronSecret = (process.env.CRON_SECRET || '').trim();
     if (cronSecret) {
       const authHeader = req.headers['authorization'] || '';
       if (authHeader !== `Bearer ${cronSecret}`) {
         return res.status(401).json({ error: 'Acceso no autorizado al cron.' });
       }
-    } else if (process.env.NODE_ENV === 'production') {
+    } else if (isProd) {
       return res.status(401).json({ error: 'CRON_SECRET requerido en producción.' });
     }
 

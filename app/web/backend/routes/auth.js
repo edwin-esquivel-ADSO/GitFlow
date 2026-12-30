@@ -28,9 +28,10 @@ async function ensureWelcomeColumn() {
 }
 
 function getSafeBaseUrl(req) {
+  const isProd = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1' || process.env.VERCEL_ENV === 'production';
   const host = (req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim().toLowerCase();
   const allowedLocalHosts = new Set(['localhost:5000', 'localhost:5173', 'localhost:3000', '127.0.0.1:5000', '127.0.0.1:5173', '127.0.0.1:3000']);
-  if (process.env.NODE_ENV !== 'production' && allowedLocalHosts.has(host)) {
+  if (!isProd && allowedLocalHosts.has(host)) {
     return `http://${host}`;
   }
   return FRONTEND_URL;

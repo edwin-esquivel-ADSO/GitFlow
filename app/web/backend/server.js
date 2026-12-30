@@ -20,7 +20,10 @@ const server = http.createServer(app);
 app.set('trust proxy', 1);
 
 const PORT = process.env.PORT || process.env.PUERTO || 5000;
-const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_PROD =
+  process.env.NODE_ENV === 'production' ||
+  process.env.VERCEL === '1' ||
+  process.env.VERCEL_ENV === 'production';
 const FRONTEND_URL = (
   process.env.FRONTEND_URL ||
   process.env.URL_FRONTEND ||

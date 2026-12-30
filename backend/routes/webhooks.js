@@ -50,10 +50,14 @@ async function applyTaskProgression(projectId, taskIds, message, { moveToReview 
   return { primaryTaskId, updatedTask };
 }
 
+function isProdEnv() {
+  return process.env.NODE_ENV === 'production' || process.env.VERCEL === '1' || process.env.VERCEL_ENV === 'production';
+}
+
 function verifyGitHubSignature(req) {
   const secret = (process.env.GITHUB_WEBHOOK_SECRET || '').trim();
   if (!secret) {
-    if (process.env.NODE_ENV === 'production') {
+    if (isProdEnv()) {
       return { ok: false, status: 503, error: 'GITHUB_WEBHOOK_SECRET no configurado en producción.' };
     }
     return { ok: true, skipped: true };
@@ -302,7 +306,7 @@ router.post('/github', async (req, res) => {
  * Developer endpoint to simulate GitHub commits without configuring ngrok/smee.
  */
 router.post('/simulate', async (req, res) => {
-  if (process.env.NODE_ENV === 'production') {
+  if (isProdEnv()) {
     return res.status(403).json({
       error: 'El endpoint de simulación está deshabilitado en producción por seguridad.'
     });
