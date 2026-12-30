@@ -5,7 +5,7 @@ import { useAuth } from './AuthContext';
 const SocketContext = createContext(null);
 
 export function SocketProvider({ children }) {
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const [isConnected, setIsConnected] = useState(false);
   const [onlineUsers, setOnlineUsers] = useState([]);
   const socketRef = useRef(null);
@@ -27,11 +27,18 @@ export function SocketProvider({ children }) {
       return;
     }
 
+    if (!token) {
+      setIsConnected(false);
+      setOnlineUsers([]);
+      return;
+    }
+
     const socketUrl = envSocketUrl || (isLocalhost ? 'http://localhost:5000' : window.location.origin);
 
     const socket = io(socketUrl, {
+      auth: { token },
       transports: ['websocket', 'polling'],
-      reconnectionAttempts: 1,
+      reconnectionAttempts: 2,
       reconnectionDelay: 5000,
       timeout: 3000
     });
@@ -43,7 +50,7 @@ export function SocketProvider({ children }) {
       setIsConnected(true);
     });
 
-    socket.on('disconnect', (reason) => {
+    socket.on('disconnect', () => {
       setIsConnected(false);
     });
 
@@ -57,8 +64,9 @@ export function SocketProvider({ children }) {
 
     return () => {
       socket.disconnect();
+      socketRef.current = null;
     };
-  }, []);
+  }, [token]);
 
   const joinProject = (projectId) => {
     if (socketRef.current) {

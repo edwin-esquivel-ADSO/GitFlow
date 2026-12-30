@@ -28,51 +28,25 @@ const AVATAR_PRESETS = [
   { name: 'Security Hacker', url: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=250&q=80' }
 ];
 
-const INITIAL_PROFILE = {
-  id: 1,
-  username: 'edwin-esquivel',
-  name: 'Edwin Esquivel',
-  email: 'edwin@omnicode.tech',
-  bio: 'Lead Full-Stack Developer & DevOps en GitFlow. Especialista en microservicios, WebSockets y telemetría de código.',
-  avatar_url: 'https://avatars.githubusercontent.com/u/10101?v=4',
-  custom_avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=250&q=80',
-  stats: {
-    completedTasksCount: 5,
-    commitsCount: 14,
-    impactScore: 265
-  },
-  completedTasks: [
-    { id: 1, title: 'Configurar autenticación OAuth con GitHub', project_name: 'GitFlow Ecosystem', completed_at: '2026-11-10T14:30:00Z' },
-    { id: 2, title: 'Construir endpoint receptor de Webhooks de GitHub', project_name: 'GitFlow Ecosystem', completed_at: '2026-11-11T16:00:00Z' },
-    { id: 7, title: 'Soporte para cambio de tema Claro y Oscuro', project_name: 'GitFlow Ecosystem', completed_at: '2026-11-13T10:15:00Z' },
-    { id: 10, title: 'Diseño de navegación móvil TikTok-Style', project_name: 'Backend Microservices', completed_at: '2026-11-13T11:45:00Z' }
-  ],
-  recentCommits: [
-    { id: 1, hash: '7a9f1b2', message: 'feat: configurar login OAuth con github y jwt tokens #1', timestamp: '2026-11-13T08:00:00Z' },
-    { id: 2, hash: '8c3d4e5', message: 'fix: refrescar session y manejar errores en callback #1', timestamp: '2026-11-13T09:30:00Z' },
-    { id: 5, hash: '2c3d4e5', message: 'feat: estructurar layout de LiveContextEditor con debounce #3', timestamp: '2026-11-13T11:00:00Z' }
-  ]
-};
-
 export default function ProfileView() {
   const { user, token } = useAuth();
   const [profileData, setProfileData] = useState(() => ({
-    id: user?.id || 1,
-    username: user?.username || 'edwin-esquivel',
-    name: user?.name || user?.username || 'Edwin Esquivel',
-    email: user?.email || (user?.username ? `${user.username}@gitflow.dev` : 'edwin@omnicode.tech'),
-    bio: user?.bio || 'Lead Full-Stack Developer & DevOps en GitFlow. Especialista en microservicios, WebSockets y telemetría de código.',
+    id: user?.id || null,
+    username: user?.username || '',
+    name: user?.name || user?.username || 'Cargando...',
+    email: user?.email || '',
+    bio: user?.bio || '',
     avatar_url: user?.avatar_url || 'https://avatars.githubusercontent.com/u/10101?v=4',
-    custom_avatar: user?.custom_avatar || user?.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=250&q=80',
+    custom_avatar: user?.custom_avatar || user?.avatar_url || 'https://avatars.githubusercontent.com/u/10101?v=4',
     stats: {
-      completedTasksCount: 5,
-      commitsCount: 14,
-      impactScore: 265
+      completedTasksCount: 0,
+      commitsCount: 0,
+      impactScore: 0
     },
-    completedTasks: INITIAL_PROFILE.completedTasks,
-    recentCommits: INITIAL_PROFILE.recentCommits
+    completedTasks: [],
+    recentCommits: []
   }));
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   // Synchronize profile data with authenticated user immediately
   useEffect(() => {
@@ -82,7 +56,7 @@ export default function ProfileView() {
         id: user.id || prev.id,
         username: user.username || prev.username,
         name: user.name || user.username || prev.name,
-        email: user.email || `${user.username}@gitflow.dev`,
+        email: user.email || prev.email,
         bio: user.bio !== undefined ? user.bio : prev.bio,
         avatar_url: user.avatar_url || prev.avatar_url,
         custom_avatar: user.custom_avatar || user.avatar_url || prev.custom_avatar

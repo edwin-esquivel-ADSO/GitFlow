@@ -1,5 +1,14 @@
 const axios = require('axios');
 
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
  * GitFlow Security & Welcome Mailer Utility
  * Supports Resend API (HTTPS-based, ideal for Vercel Serverless) with graceful local/dev fallback.
@@ -10,7 +19,8 @@ async function sendSecurityWelcomeEmail({ email, username, name }) {
     return { success: false, error: 'Invalid email' };
   }
 
-  const displayName = name || username || 'Desarrollador';
+  const displayName = escapeHtml(name || username || 'Desarrollador');
+  const safeUsername = escapeHtml(username || '');
   const resendApiKey = process.env.RESEND_API_KEY;
   const fromEmail = process.env.EMAIL_FROM || 'GitFlow Security <onboarding@resend.dev>';
 
@@ -34,7 +44,7 @@ async function sendSecurityWelcomeEmail({ email, username, name }) {
 
     <!-- Body -->
     <div style="padding: 28px 24px;">
-      <h2 style="margin-top: 0; color: #38bdf8; font-size: 20px;">¡Hola, ${displayName}! (@${username})</h2>
+      <h2 style="margin-top: 0; color: #38bdf8; font-size: 20px;">¡Hola, ${displayName}! (@${safeUsername})</h2>
       
       <p style="line-height: 1.6; color: #cbd5e1; font-size: 14px;">
         Te damos la bienvenida a <strong>GitFlow</strong>. Tu cuenta de desarrollador ha sido verificada y asociada correctamente con tu perfil de GitHub y este correo electrónico.
@@ -146,10 +156,13 @@ Acceso a la plataforma: https://git-flow-nu.vercel.app/dashboard
 async function sendRoomCreatedEmail({ email, username, name, projectName, roomCode }) {
   if (!email || !email.includes('@')) return { success: false, error: 'Invalid email' };
 
-  const displayName = name || username || 'Líder de Sala';
+  const displayName = escapeHtml(name || username || 'Líder de Sala');
+  const safeUsername = escapeHtml(username || '');
+  const safeProjectName = escapeHtml(projectName || '');
+  const safeRoomCode = escapeHtml(roomCode || '');
   const resendApiKey = process.env.RESEND_API_KEY;
   const fromEmail = process.env.EMAIL_FROM || 'GitFlow Security <onboarding@resend.dev>';
-  const subject = `🚀 Sala Creada Exitosamente: "${projectName}" en GitFlow`;
+  const subject = `Sala creada en GitFlow: ${projectName}`;
 
   const htmlContent = `
 <!DOCTYPE html>
@@ -162,16 +175,16 @@ async function sendRoomCreatedEmail({ email, username, name, projectName, roomCo
       <p style="margin: 4px 0 0 0; color: #0f172a; font-size: 13px; font-weight: 600;">Confirmación de Creación de Sala Colaborativa</p>
     </div>
     <div style="padding: 28px 24px;">
-      <h2 style="margin-top: 0; color: #38bdf8; font-size: 20px;">¡Felicitaciones, ${displayName}! (@${username})</h2>
+      <h2 style="margin-top: 0; color: #38bdf8; font-size: 20px;">¡Felicitaciones, ${displayName}! (@${safeUsername})</h2>
       <p style="line-height: 1.6; color: #cbd5e1; font-size: 14px;">
-        Has creado con éxito la sala <strong>"${projectName}"</strong> en GitFlow y has sido asignado como <strong>👑 Líder y Administrador</strong> de la misma.
+        Has creado con éxito la sala <strong>"${safeProjectName}"</strong> en GitFlow y has sido asignado como <strong>Líder y Administrador</strong> de la misma.
       </p>
       <div style="background-color: #0f172a; border-left: 4px solid #10b981; padding: 16px 20px; border-radius: 8px; margin: 24px 0;">
-        <h3 style="margin: 0 0 8px 0; color: #10b981; font-size: 14px; font-weight: 700;">🔐 Tu sala está protegida con código dinámico</h3>
+        <h3 style="margin: 0 0 8px 0; color: #10b981; font-size: 14px; font-weight: 700;">Tu sala está protegida con código dinámico</h3>
         <p style="margin: 0; color: #94a3b8; font-size: 13px; line-height: 1.6;">
           Los desarrolladores que deseen unirse deberán ingresar el código OTP que se genera en la cabecera de la sala (rota cada 5 minutos por seguridad criptográfica).
         </p>
-        ${roomCode ? `<div style="margin-top: 12px; font-family: monospace; font-size: 18px; color: #38bdf8; background: #1e293b; padding: 8px 14px; border-radius: 6px; display: inline-block;">Código de acceso: <strong>${roomCode}</strong></div>` : ''}
+        ${safeRoomCode ? `<div style="margin-top: 12px; font-family: monospace; font-size: 18px; color: #38bdf8; background: #1e293b; padding: 8px 14px; border-radius: 6px; display: inline-block;">Código de acceso: <strong>${safeRoomCode}</strong></div>` : ''}
       </div>
       <div style="text-align: center; margin: 28px 0 10px 0;">
         <a href="https://git-flow-nu.vercel.app/dashboard" style="background-color: #06b6d4; color: #020617; padding: 12px 28px; border-radius: 12px; font-weight: 700; text-decoration: none; font-size: 14px; display: inline-block;">
@@ -222,10 +235,13 @@ Ingresa al panel para gestionar tareas y telemetría: https://git-flow-nu.vercel
 async function sendRoomJoinedEmail({ email, username, name, projectName, role }) {
   if (!email || !email.includes('@')) return { success: false, error: 'Invalid email' };
 
-  const displayName = name || username || 'Desarrollador';
+  const displayName = escapeHtml(name || username || 'Desarrollador');
+  const safeUsername = escapeHtml(username || '');
+  const safeProjectName = escapeHtml(projectName || '');
+  const safeRole = escapeHtml(role || 'Miembro');
   const resendApiKey = process.env.RESEND_API_KEY;
   const fromEmail = process.env.EMAIL_FROM || 'GitFlow Security <onboarding@resend.dev>';
-  const subject = `🤝 Te has unido a la sala: "${projectName}" en GitFlow`;
+  const subject = `Te has unido a la sala: "${projectName}" en GitFlow`;
 
   const htmlContent = `
 <!DOCTYPE html>
@@ -238,9 +254,9 @@ async function sendRoomJoinedEmail({ email, username, name, projectName, role })
       <p style="margin: 4px 0 0 0; color: #0f172a; font-size: 13px; font-weight: 600;">Notificación de Incorporación a Sala</p>
     </div>
     <div style="padding: 28px 24px;">
-      <h2 style="margin-top: 0; color: #38bdf8; font-size: 20px;">¡Hola, ${displayName}! (@${username})</h2>
+      <h2 style="margin-top: 0; color: #38bdf8; font-size: 20px;">¡Hola, ${displayName}! (@${safeUsername})</h2>
       <p style="line-height: 1.6; color: #cbd5e1; font-size: 14px;">
-        Te has incorporado exitosamente como <strong>💻 ${role || 'Miembro'}</strong> a la sala colaborativa <strong>"${projectName}"</strong>.
+        Te has incorporado exitosamente como <strong>${safeRole}</strong> a la sala colaborativa <strong>"${safeProjectName}"</strong>.
       </p>
       <div style="background-color: #0f172a; border-left: 4px solid #06b6d4; padding: 16px 20px; border-radius: 8px; margin: 24px 0;">
         <h3 style="margin: 0 0 8px 0; color: #06b6d4; font-size: 14px; font-weight: 700;">📋 Tu Flujo de Trabajo en la Sala:</h3>

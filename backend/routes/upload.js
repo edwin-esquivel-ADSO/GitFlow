@@ -1,6 +1,6 @@
 const express = require('express');
 const { uploadToCloudinary, getCloudinaryStatus } = require('../services/cloudinary');
-const { optionalToken } = require('../middleware/auth');
+const { authenticateToken } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -21,7 +21,7 @@ router.get('/status', (req, res) => {
  * Uploads an image or document (Base64 data URI or image URL) to Cloudinary
  * Body: { file: string, folder?: string, tag?: string }
  */
-router.post('/', optionalToken, async (req, res) => {
+router.post('/', authenticateToken, async (req, res) => {
   try {
     const { file, folder = 'avatars', tag = 'avatar' } = req.body;
 

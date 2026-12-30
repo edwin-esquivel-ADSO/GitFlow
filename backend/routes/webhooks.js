@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const db = require('../db');
 const {
   extractTaskIds,
@@ -49,11 +50,42 @@ async function applyTaskProgression(projectId, taskIds, message, { moveToReview 
   return { primaryTaskId, updatedTask };
 }
 
+function verifyGitHubSignature(req) {
+  const secret = (process.env.GITHUB_WEBHOOK_SECRET || '').trim();
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      return { ok: false, status: 503, error: 'GITHUB_WEBHOOK_SECRET no configurado en producción.' };
+    }
+    return { ok: true, skipped: true };
+  }
+
+  const signature = req.headers['x-hub-signature-256'];
+  if (!signature || typeof signature !== 'string' || !signature.startsWith('sha256=')) {
+    return { ok: false, status: 401, error: 'Firma HMAC X-Hub-Signature-256 faltante o inválida.' };
+  }
+
+  const rawBody = req.rawBody ? req.rawBody : Buffer.from(JSON.stringify(req.body || {}));
+  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { ok: false, status: 401, error: 'Firma HMAC X-Hub-Signature-256 inválida.' };
+  }
+
+  return { ok: true };
+}
+
 /**
  * 1. POST /api/webhook/github
  * Listens for GitHub Webhook events (Push, Pull Request, Ping)
  */
 router.post('/github', async (req, res) => {
+  const sigCheck = verifyGitHubSignature(req);
+  if (!sigCheck.ok) {
+    return res.status(sigCheck.status).json({ error: sigCheck.error });
+  }
+
   const event = req.headers['x-github-event'] || 'push';
   const payload = req.body || {};
 
@@ -72,9 +104,13 @@ router.post('/github', async (req, res) => {
     const repoFullName = payload.repository ? payload.repository.full_name : null;
 
     // Find all associated non-deleted projects in DB (case-insensitive & multi-repo aware)
-    let matchedProjects = repoFullName ? await findProjectsByRepo(repoFullName) : [];
+    const matchedProjects = repoFullName ? await findProjectsByRepo(repoFullName) : [];
     if (matchedProjects.length === 0) {
-      matchedProjects = [{ id: 1 }]; // Fallback to main project if not matched
+      return res.status(200).json({
+        success: true,
+        ignored: true,
+        message: 'Repositorio no vinculado a ninguna sala activa.'
+      });
     }
 
     // Handle Pull Request events (opened, synchronize, reopened, closed/merged)
@@ -266,6 +302,11 @@ router.post('/github', async (req, res) => {
  * Developer endpoint to simulate GitHub commits without configuring ngrok/smee.
  */
 router.post('/simulate', async (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(403).json({
+      error: 'El endpoint de simulación está deshabilitado en producción por seguridad.'
+    });
+  }
   const {
     message = 'feat: telemetría en tiempo real #3',
     author = 'edwin-esquivel',

@@ -1,46 +1,108 @@
 const express = require('express');
+const crypto = require('crypto');
 const axios = require('axios');
-const jwt = require('jsonwebtoken');
 const db = require('../db');
-const { authenticateToken, JWT_SECRET } = require('../middleware/auth');
+const { authenticateToken, signToken } = require('../middleware/auth');
 const { sendSecurityWelcomeEmail } = require('../utils/mailer');
 
 const router = express.Router();
 
 const GITHUB_CLIENT_ID = process.env.GITHUB_CLIENT_ID || 'Iv23liLMopydieglMr39';
 const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET;
-const FRONTEND_URL = process.env.FRONTEND_URL || process.env.URL_FRONTEND || 'https://git-flow-nu.vercel.app';
+const FRONTEND_URL = (process.env.FRONTEND_URL || process.env.URL_FRONTEND || 'https://git-flow-nu.vercel.app').replace(/\/+$/, '');
+const GITHUB_USERNAME_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const OAUTH_STATE_COOKIE = 'gf_oauth_state';
+let welcomeColEnsured = false;
+
+async function ensureWelcomeColumn() {
+  if (welcomeColEnsured) return;
+  try {
+    await db.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_email_sent BOOLEAN DEFAULT FALSE');
+  } catch (_) {
+    // Ignore in mock fallback mode
+  } finally {
+    welcomeColEnsured = true;
+  }
+}
+
+function getSafeBaseUrl(req) {
+  const host = (req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim().toLowerCase();
+  const allowedLocalHosts = new Set(['localhost:5000', 'localhost:5173', 'localhost:3000', '127.0.0.1:5000', '127.0.0.1:5173', '127.0.0.1:3000']);
+  if (process.env.NODE_ENV !== 'production' && allowedLocalHosts.has(host)) {
+    return `http://${host}`;
+  }
+  return FRONTEND_URL;
+}
+
+function parseCookies(cookieHeader) {
+  const cookies = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) cookies[key] = decodeURIComponent(val);
+  }
+  return cookies;
+}
 
 /**
  * 1. GET /api/auth/github
- * Initiates GitHub OAuth authorization flow by redirecting the user to GitHub
+ * Initiates GitHub OAuth authorization flow with cryptographic CSRF state cookie
  */
 router.get('/github', (req, res) => {
   if (!GITHUB_CLIENT_ID || GITHUB_CLIENT_ID === 'your_github_client_id_here') {
     return res.redirect(`${FRONTEND_URL}/login?notice=github_oauth_unconfigured`);
   }
 
-  const host = (req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
-  const isLocal = host.includes('localhost') || host.includes('127.0.0.1');
-  const baseUrl = isLocal 
-    ? `http://${host}` 
-    : (process.env.URL_FRONTEND || process.env.FRONTEND_URL || 'https://git-flow-nu.vercel.app').replace(/\/+$/, '');
+  const baseUrl = getSafeBaseUrl(req);
   const redirectUri = `${baseUrl}/api/auth/github/callback`;
+  const state = crypto.randomBytes(32).toString('hex');
+  const isHttps = baseUrl.startsWith('https://');
+
+  res.setHeader(
+    'Set-Cookie',
+    `${OAUTH_STATE_COOKIE}=${encodeURIComponent(state)}; HttpOnly; Path=/; Max-Age=600; SameSite=Lax${isHttps ? '; Secure' : ''}`
+  );
+
   const scope = 'read:user user:email';
-  const githubAuthUrl = `https://github.com/login/oauth/authorize?client_id=${GITHUB_CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${encodeURIComponent(scope)}`;
+  const githubAuthUrl = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(GITHUB_CLIENT_ID)}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${encodeURIComponent(scope)}&state=${encodeURIComponent(state)}`;
 
   res.redirect(githubAuthUrl);
 });
 
 /**
  * 2. GET /api/auth/github/callback
- * GitHub redirects here with a temporary authorization code
+ * Verifies CSRF state, exchanges code for token, verifies email, upserts by immutable numeric github_id
  */
 router.get('/github/callback', async (req, res) => {
-  const { code } = req.query;
+  const { code, state } = req.query;
+  const cookies = parseCookies(req.headers.cookie);
+  const storedState = cookies[OAUTH_STATE_COOKIE] || '';
+  const baseUrl = getSafeBaseUrl(req);
+  const isHttps = baseUrl.startsWith('https://');
+
+  // Always clear OAuth state cookie immediately
+  res.setHeader(
+    'Set-Cookie',
+    `${OAUTH_STATE_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax${isHttps ? '; Secure' : ''}`
+  );
 
   if (!code) {
     return res.redirect(`${FRONTEND_URL}/login?error=missing_code`);
+  }
+
+  // Verify CSRF state using constant-time comparison
+  if (!state || !storedState || typeof state !== 'string') {
+    return res.redirect(`${FRONTEND_URL}/login?error=invalid_oauth_state`);
+  }
+  const stateBuf = Buffer.from(state);
+  const storedBuf = Buffer.from(storedState);
+  if (stateBuf.length !== storedBuf.length || !crypto.timingSafeEqual(stateBuf, storedBuf)) {
+    return res.redirect(`${FRONTEND_URL}/login?error=invalid_oauth_state`);
   }
 
   if (!GITHUB_CLIENT_SECRET) {
@@ -49,25 +111,26 @@ router.get('/github/callback', async (req, res) => {
   }
 
   try {
+    const redirectUri = `${baseUrl}/api/auth/github/callback`;
+
     // A) Exchange temporary code for GitHub access token
     const tokenResponse = await axios.post(
       'https://github.com/login/oauth/access_token',
       {
         client_id: GITHUB_CLIENT_ID,
         client_secret: GITHUB_CLIENT_SECRET,
-        code
+        code,
+        redirect_uri: redirectUri
       },
       {
-        headers: {
-          Accept: 'application/json'
-        }
+        headers: { Accept: 'application/json' },
+        timeout: 8000
       }
     );
 
-    const accessToken = tokenResponse.data.access_token;
-
+    const accessToken = tokenResponse.data?.access_token;
     if (!accessToken) {
-      console.error('[OAuth Error] No access token received from GitHub:', tokenResponse.data);
+      console.error('[OAuth Error] GitHub token exchange did not return access_token');
       return res.redirect(`${FRONTEND_URL}/login?error=oauth_token_exchange_failed`);
     }
 
@@ -76,7 +139,8 @@ router.get('/github/callback', async (req, res) => {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'User-Agent': 'GitFlow-Platform'
-      }
+      },
+      timeout: 8000
     });
 
     const ghUser = userProfileResponse.data;
@@ -84,69 +148,74 @@ router.get('/github/callback', async (req, res) => {
     const username = String(ghUser.login || '').trim();
     const name = String(ghUser.name || ghUser.login || '').trim();
     const avatarUrl = ghUser.avatar_url;
-    let email = ghUser.email ? String(ghUser.email).trim().toLowerCase() : null;
 
-    // Optional: If email is private, fetch primary email
-    if (!email) {
-      try {
-        const emailsResponse = await axios.get('https://api.github.com/user/emails', {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'User-Agent': 'GitFlow-Platform'
-          }
-        });
-        const primary = emailsResponse.data.find(e => e.primary);
-        if (primary && primary.email) email = String(primary.email).trim().toLowerCase();
-      } catch (e) {
-        console.warn('[OAuth] Could not fetch private email:', e.message);
+    // Only accept verified emails from GitHub /user/emails
+    let email = null;
+    try {
+      const emailsResponse = await axios.get('https://api.github.com/user/emails', {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'User-Agent': 'GitFlow-Platform'
+        },
+        timeout: 8000
+      });
+      if (Array.isArray(emailsResponse.data)) {
+        const verifiedPrimary = emailsResponse.data.find(e => e.primary && e.verified && e.email);
+        const anyVerified = emailsResponse.data.find(e => e.verified && e.email);
+        const chosen = verifiedPrimary || anyVerified;
+        if (chosen) email = String(chosen.email).trim().toLowerCase();
       }
+    } catch (e) {
+      console.warn('[OAuth] Could not fetch verified emails:', e.message);
     }
 
-    // C) Upsert user in Neon DB using Prepared Statements (preventing case-sensitive duplicates)
-    await db.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_email_sent BOOLEAN DEFAULT FALSE').catch(() => {});
+    await ensureWelcomeColumn();
 
-    const checkUserQuery = `
-      SELECT id, github_id, username, name, avatar_url, custom_avatar, email, welcome_email_sent
-      FROM users
-      WHERE github_id = $1 OR LOWER(username) = LOWER($2)
-      ORDER BY (github_id = $1) DESC, id ASC
-      LIMIT 1
-    `;
-    const checkResult = await db.query(checkUserQuery, [githubId, username]);
+    // C) Match strictly by immutable numeric github_id first; fallback only to legacy synthetic gh_/demo_ row matching lowercase username
+    const checkResult = await db.query(
+      `SELECT id, github_id, username, name, avatar_url, custom_avatar, email, welcome_email_sent
+       FROM users
+       WHERE github_id = $1
+          OR (LOWER(username) = LOWER($2) AND (github_id LIKE 'gh_%' OR github_id LIKE 'demo_%'))
+       ORDER BY (github_id = $1) DESC, id ASC
+       LIMIT 1`,
+      [githubId, username]
+    );
 
     let user;
     let shouldSendWelcome = false;
 
     if (checkResult.rows.length > 0) {
       const existingUser = checkResult.rows[0];
-      // Send welcome email only if user was created before with no welcome email ever sent
       shouldSendWelcome = Boolean(email && !existingUser.welcome_email_sent);
-      // Update existing user with latest GitHub profile details and canonical numeric github_id
-      const updateUserQuery = `
-        UPDATE users 
-        SET github_id = $2, username = $3, name = COALESCE(NULLIF(TRIM(name), ''), $4), avatar_url = $5, email = COALESCE($6, email),
-            welcome_email_sent = CASE WHEN $7 THEN TRUE ELSE welcome_email_sent END,
-            updated_at = CURRENT_TIMESTAMP 
-        WHERE id = $1 
-        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, welcome_email_sent
-      `;
-      const updateResult = await db.query(updateUserQuery, [existingUser.id, githubId, username, name, avatarUrl, email, shouldSendWelcome]);
+      const updateResult = await db.query(
+        `UPDATE users
+         SET github_id = CASE WHEN github_id LIKE 'gh_%' OR github_id LIKE 'demo_%' THEN $2 ELSE github_id END,
+             username = $3,
+             name = COALESCE(NULLIF(TRIM(name), ''), $4),
+             avatar_url = $5,
+             email = COALESCE($6, email),
+             welcome_email_sent = CASE WHEN $7 THEN TRUE ELSE welcome_email_sent END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1
+         RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, welcome_email_sent`,
+        [existingUser.id, githubId, username, name, avatarUrl, email, shouldSendWelcome]
+      );
       user = updateResult.rows[0];
     } else {
       shouldSendWelcome = Boolean(email);
-      // Insert new user
-      const insertUserQuery = `
-        INSERT INTO users (github_id, username, name, avatar_url, email, welcome_email_sent) 
-        VALUES ($1, $2, $3, $4, $5, $6) 
-        ON CONFLICT (github_id) DO UPDATE
-        SET username = EXCLUDED.username,
-            avatar_url = EXCLUDED.avatar_url,
-            email = COALESCE(EXCLUDED.email, users.email),
-            welcome_email_sent = TRUE,
-            updated_at = CURRENT_TIMESTAMP
-        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, welcome_email_sent
-      `;
-      const insertResult = await db.query(insertUserQuery, [githubId, username, name, avatarUrl, email, shouldSendWelcome]);
+      const insertResult = await db.query(
+        `INSERT INTO users (github_id, username, name, avatar_url, email, welcome_email_sent)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (github_id) DO UPDATE
+         SET username = EXCLUDED.username,
+             avatar_url = EXCLUDED.avatar_url,
+             email = COALESCE(EXCLUDED.email, users.email),
+             welcome_email_sent = CASE WHEN EXCLUDED.welcome_email_sent THEN TRUE ELSE users.welcome_email_sent END,
+             updated_at = CURRENT_TIMESTAMP
+         RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, welcome_email_sent`,
+        [githubId, username, name, avatarUrl, email, shouldSendWelcome]
+      );
       user = insertResult.rows[0];
     }
 
@@ -154,215 +223,183 @@ router.get('/github/callback', async (req, res) => {
       sendSecurityWelcomeEmail({ email, username, name }).catch(e => console.warn('[OAuth Mailer Warn]:', e.message));
     }
 
-    // D) Sign application JWT
+    // D) Sign minimal HS256 JWT (no email/avatar PII inside token payload)
     const payload = {
       id: user.id,
-      github_id: user.github_id,
       username: user.username,
-      name: user.name,
-      avatar_url: user.custom_avatar || user.avatar_url,
-      email: user.email
+      auth: 'oauth'
     };
 
-    const token = jwt.sign(payload, JWT_SECRET, { expiresIn: '7d' });
+    const token = signToken(payload, '7d');
 
     // E) Redirect back to Frontend with JWT
-    res.redirect(`${FRONTEND_URL}/login?token=${token}`);
+    res.redirect(`${FRONTEND_URL}/login?token=${encodeURIComponent(token)}`);
   } catch (error) {
-    console.error('[OAuth Exception]:', error.response ? error.response.data : error.message);
+    console.error('[OAuth Exception]:', error.message);
     res.redirect(`${FRONTEND_URL}/login?error=authentication_failed`);
   }
 });
 
 /**
  * 3. GET /api/auth/me
- * Retrieves current user profile from verified JWT token
+ * Validates active session and returns current authenticated user details
  */
 router.get('/me', authenticateToken, async (req, res) => {
   try {
-    const userQuery = 'SELECT id, github_id, username, name, avatar_url, custom_avatar, email, bio, created_at FROM users WHERE id = $1';
-    const result = await db.query(userQuery, [req.user.id]);
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    const result = await db.query(
+      'SELECT id, github_id, username, name, avatar_url, custom_avatar, email, bio, created_at FROM users WHERE id = $1',
+      [req.user.id]
+    );
+    if (result.rows.length > 0) {
+      const dbUser = result.rows[0];
+      return res.json({
+        success: true,
+        user: {
+          id: dbUser.id,
+          github_id: dbUser.github_id,
+          username: dbUser.username,
+          name: dbUser.name,
+          avatar_url: dbUser.custom_avatar || dbUser.avatar_url,
+          email: dbUser.email,
+          bio: dbUser.bio,
+          created_at: dbUser.created_at
+        }
+      });
     }
-
-    const row = result.rows[0];
-    res.json({
-      success: true,
-      user: {
-        ...row,
-        avatar_url: row.custom_avatar || row.avatar_url
-      }
-    });
-  } catch (error) {
-    console.error('[Auth Profile Error]:', error.message);
-    res.status(500).json({ error: 'Error al recuperar perfil de usuario.' });
+    return res.status(404).json({ error: 'Usuario no encontrado.' });
+  } catch (err) {
+    console.error('[Auth /me Error]:', err.message);
+    return res.status(500).json({ error: 'Error al validar sesión.' });
   }
 });
 
 /**
- * 4. POST /api/auth/demo-login
- * Direct developer access with real GitHub username, optional full name, and required anti-fraud email.
- * Sends security and welcome notification with platform policies.
+ * 4. POST /api/auth/logout
+ * Clears transient auth cookies cleanly
+ */
+router.post('/logout', (req, res) => {
+  res.setHeader(
+    'Set-Cookie',
+    `${OAUTH_STATE_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax`
+  );
+  res.json({ success: true });
+});
+
+/**
+ * 5. POST /api/auth/demo-login
+ * Hardened onboarding for NEW accounts only (never allows passwordless takeover of existing users).
+ * Existing teammates must authenticate via GitHub OAuth.
  */
 router.post('/demo-login', async (req, res) => {
+  if (process.env.ENABLE_DEMO_LOGIN === 'false') {
+    return res.status(403).json({
+      error: 'El registro manual está deshabilitado. Inicia sesión con GitHub OAuth.'
+    });
+  }
+
   try {
-    const { username, name: customName, email: customEmail, avatar_url: customAvatar } = req.body;
+    const rawUsername = String(req.body?.username || '').trim();
+    const customName = req.body?.name ? String(req.body.name).trim().slice(0, 120) : '';
+    const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
 
-    // Sanitize and validate username
-    const cleanUsername = String(username || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-    if (!cleanUsername) {
-      return res.status(400).json({ error: 'Por favor ingresa un nombre de usuario de GitHub válido.' });
-    }
-
-    // Validate required email address for anti-fraud security and notifications
-    const cleanEmail = String(customEmail || '').trim().toLowerCase();
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
-      return res.status(400).json({ 
-        error: 'Por favor ingresa un correo electrónico válido para verificación de seguridad y antifraude.' 
+    if (!rawUsername || !GITHUB_USERNAME_REGEX.test(rawUsername)) {
+      return res.status(400).json({
+        error: 'Ingresa un nombre de usuario de GitHub válido (letras, números y guiones).'
       });
     }
 
-    // Fetch real GitHub public profile and verify account existence
-    let ghNumericId = null;
-    let ghLogin = cleanUsername;
-    let ghAvatar = null;
-    let ghName = null;
-    let ghBio = null;
+    if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({
+        error: 'Debes proporcionar un correo electrónico válido.'
+      });
+    }
+
+    // Fail closed: require live GitHub 200 verification (never create synthetic accounts on 429/5xx)
+    let ghUser = null;
     try {
-      const ghRes = await axios.get(`https://api.github.com/users/${cleanUsername}`, {
-        headers: { 'User-Agent': 'GitFlow-Platform' },
-        timeout: 4000
+      const ghHeaders = { 'User-Agent': 'GitFlow-Platform' };
+      if (process.env.GITHUB_TOKEN) {
+        ghHeaders.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+      }
+      const ghRes = await axios.get(`https://api.github.com/users/${encodeURIComponent(rawUsername)}`, {
+        headers: ghHeaders,
+        timeout: 5000
       });
-      if (ghRes.data) {
-        ghNumericId = ghRes.data.id ? String(ghRes.data.id) : null;
-        ghLogin = ghRes.data.login || cleanUsername;
-        ghAvatar = ghRes.data.avatar_url;
-        ghName = ghRes.data.name;
-        ghBio = ghRes.data.bio;
+      if (ghRes.status === 200 && ghRes.data?.id) {
+        ghUser = ghRes.data;
       }
     } catch (e) {
-      // If GitHub explicitly responds 404 Not Found, reject fake or non-existent usernames
       if (e.response && e.response.status === 404) {
         return res.status(404).json({
-          error: `El usuario de GitHub '@${cleanUsername}' no existe en GitHub. Por favor verifica que el nombre de usuario sea válido.`
+          error: 'No se pudo verificar esa cuenta de GitHub.'
         });
       }
-      console.warn('[GitHub API Check]:', e.message);
+      return res.status(503).json({
+        error: 'No fue posible validar tu perfil con GitHub en este momento. Inicia sesión con GitHub OAuth.'
+      });
     }
 
-    const resolvedName = customName?.trim() || ghName || cleanUsername.split('-').map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(' ');
-    const resolvedAvatar = customAvatar || ghAvatar || `https://api.dicebear.com/7.x/identicon/svg?seed=${cleanUsername}`;
-    const resolvedBio = ghBio || 'Desarrollador en GitFlow';
+    if (!ghUser) {
+      return res.status(503).json({
+        error: 'No fue posible validar tu perfil con GitHub en este momento. Inicia sesión con GitHub OAuth.'
+      });
+    }
 
-    await db.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_email_sent BOOLEAN DEFAULT FALSE').catch(() => {});
+    const ghNumericId = String(ghUser.id);
+    const ghLogin = String(ghUser.login || rawUsername).trim();
+    const resolvedName = customName || ghUser.name || ghLogin;
+    const resolvedAvatar = ghUser.avatar_url || `https://api.dicebear.com/7.x/identicon/svg?seed=${encodeURIComponent(ghLogin)}`;
+    const resolvedBio = ghUser.bio || 'Desarrollador en GitFlow';
 
-    // Look for user in db (case-insensitive username OR real GitHub numeric ID)
-    let userResult = await db.query(
-      `SELECT * FROM users
-       WHERE LOWER(username) = LOWER($1) OR ($2::text IS NOT NULL AND github_id = $2)
-       ORDER BY ($2::text IS NOT NULL AND github_id = $2) DESC, id ASC
+    await ensureWelcomeColumn();
+
+    // SECURITY: NEVER issue a JWT or overwrite email/name for an existing account without OAuth proof!
+    const existingRes = await db.query(
+      `SELECT id FROM users
+       WHERE LOWER(username) = LOWER($1) OR github_id = $2
        LIMIT 1`,
-      [cleanUsername, ghNumericId]
+      [ghLogin, ghNumericId]
     );
 
-    let user;
-    let isNewUser = false;
-    let shouldSendWelcome = false;
-
-    if (userResult.rows.length === 0) {
-      isNewUser = true;
-      shouldSendWelcome = Boolean(cleanEmail);
-      const insertQuery = `
-        INSERT INTO users (github_id, username, name, avatar_url, email, bio, welcome_email_sent)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        ON CONFLICT (github_id) DO UPDATE
-        SET email = COALESCE(EXCLUDED.email, users.email),
-            avatar_url = COALESCE(EXCLUDED.avatar_url, users.avatar_url),
-            welcome_email_sent = TRUE,
-            updated_at = CURRENT_TIMESTAMP
-        RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, bio, welcome_email_sent
-      `;
-      const insertRes = await db.query(insertQuery, [
-        ghNumericId || ('gh_' + cleanUsername),
-        ghLogin,
-        resolvedName,
-        resolvedAvatar,
-        cleanEmail,
-        resolvedBio,
-        shouldSendWelcome
-      ]);
-      user = insertRes.rows[0];
-    } else {
-      user = userResult.rows[0];
-      // Only send welcome email once per user (never on repeat logins)
-      shouldSendWelcome = Boolean(cleanEmail && user.welcome_email_sent !== true);
-
-      // Update with latest provided name, canonical numeric github_id if missing, and verified email
-      const updateFields = [];
-      const updateValues = [];
-      let idx = 1;
-
-      if (ghNumericId && (String(user.github_id || '').startsWith('gh_') || String(user.github_id || '').startsWith('demo_'))) {
-        updateFields.push(`github_id = $${idx++}`);
-        updateValues.push(ghNumericId);
-      }
-      if (customName && customName.trim() !== user.name) {
-        updateFields.push(`name = $${idx++}`);
-        updateValues.push(customName.trim());
-      }
-      if (cleanEmail !== (user.email || '').toLowerCase()) {
-        updateFields.push(`email = $${idx++}`);
-        updateValues.push(cleanEmail);
-      }
-      if (ghAvatar && !user.custom_avatar && user.avatar_url !== ghAvatar) {
-        updateFields.push(`avatar_url = $${idx++}`);
-        updateValues.push(ghAvatar);
-      }
-      if (shouldSendWelcome) {
-        updateFields.push(`welcome_email_sent = $${idx++}`);
-        updateValues.push(true);
-      }
-
-      if (updateFields.length > 0) {
-        updateValues.push(user.id);
-        const updateQuery = `UPDATE users SET ${updateFields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${idx} RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, bio, welcome_email_sent`;
-        const updateRes = await db.query(updateQuery, updateValues);
-        if (updateRes.rows.length > 0) user = updateRes.rows[0];
-      }
+    if (existingRes.rows.length > 0) {
+      return res.status(409).json({
+        error: 'Esta cuenta ya existe en GitFlow. Por seguridad, inicia sesión con GitHub OAuth para proteger tu perfil y tus salas.',
+        requiresOAuth: true
+      });
     }
 
-    // Send security and welcome notification email ONLY for first-time account creation
-    if (shouldSendWelcome) {
-      sendSecurityWelcomeEmail({
-        email: cleanEmail,
-        username: cleanUsername,
-        name: user.name
-      }).catch(err => console.error('[Auth Mailer Warning]:', err.message));
-    }
+    const insertRes = await db.query(
+      `INSERT INTO users (github_id, username, name, avatar_url, email, bio, welcome_email_sent)
+       VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+       RETURNING id, github_id, username, name, avatar_url, custom_avatar, email, bio`,
+      [ghNumericId, ghLogin, resolvedName, resolvedAvatar, cleanEmail, resolvedBio]
+    );
+    const user = insertRes.rows[0];
 
-    const payload = {
-      id: user.id,
-      github_id: user.github_id,
-      username: user.username,
-      name: user.name,
-      avatar_url: user.custom_avatar || user.avatar_url,
-      email: user.email
-    };
+    sendSecurityWelcomeEmail({
+      email: cleanEmail,
+      username: ghLogin,
+      name: user.name
+    }).catch(err => console.error('[Auth Mailer Warning]:', err.message));
 
-    const token = jwt.sign(payload, JWT_SECRET, { expiresIn: '7d' });
+    const token = signToken({ id: user.id, username: user.username, auth: 'demo' }, '7d');
 
     res.json({
       success: true,
       token,
-      user: payload,
-      isNewUser
+      user: {
+        id: user.id,
+        github_id: user.github_id,
+        username: user.username,
+        name: user.name,
+        avatar_url: user.custom_avatar || user.avatar_url,
+        email: user.email
+      },
+      message: `Cuenta creada para @${user.username}. Te enviamos las políticas de seguridad por correo.`
     });
-  } catch (error) {
-    console.error('[Developer Login Error]:', error.message);
-    res.status(500).json({ error: 'Error en inicio de sesión de desarrollador.' });
+  } catch (err) {
+    console.error('[Demo Login Error]:', err.message);
+    res.status(500).json({ error: 'Error al autenticar.' });
   }
 });
 

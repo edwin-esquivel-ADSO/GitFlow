@@ -18,6 +18,8 @@ const {
   flushDueRoomDigests,
   maybeFlushDueRoomDigests
 } = require('../services/activityDigest');
+const { getRoomAccess } = require('../utils/roomAccess');
+const { calculateImpactScore } = require('../utils/scoring');
 
 const router = express.Router();
 
@@ -114,6 +116,7 @@ router.post('/projects', authenticateToken, async (req, res) => {
     `;
     const projRes = await db.query(insertProj, [name.trim(), description.trim(), finalRepo, defaultMarkdown, req.user.id]);
     const project = projRes.rows[0];
+    const { room_seed: internalRoomSeed, ...safeProject } = project;
 
     // Assign owner membership
     await db.query(`
@@ -121,41 +124,30 @@ router.post('/projects', authenticateToken, async (req, res) => {
       VALUES ($1, $2, 'OWNER')
     `, [project.id, req.user.id]);
 
-    // Send room created confirmation email asynchronously
-    const userEmail = req.user.email;
-    const roomInfo = db.getDynamicRoomCode(project.id, project.room_seed);
-    if (userEmail) {
-      sendRoomCreatedEmail({
-        email: userEmail,
-        username: req.user.username,
-        name: req.user.name,
-        projectName: project.name,
-        roomCode: roomInfo.code
-      }).catch(e => console.warn('[Room Created Mailer Warn]:', e.message));
-    } else {
-      db.query('SELECT email, name, username FROM users WHERE id = $1', [req.user.id])
-        .then(uRes => {
-          if (uRes.rows[0]?.email) {
-            sendRoomCreatedEmail({
-              email: uRes.rows[0].email,
-              username: uRes.rows[0].username,
-              name: uRes.rows[0].name,
-              projectName: project.name,
-              roomCode: roomInfo.code
-            }).catch(e => console.warn('[Room Created Mailer Warn]:', e.message));
-          }
-        }).catch(() => {});
-    }
+    // Send room created confirmation email asynchronously (fetch email from DB since JWT omits PII)
+    const roomInfo = db.getDynamicRoomCode(project.id, internalRoomSeed);
+    db.query('SELECT email, name, username FROM users WHERE id = $1', [req.user.id])
+      .then(uRes => {
+        if (uRes.rows[0]?.email) {
+          sendRoomCreatedEmail({
+            email: uRes.rows[0].email,
+            username: uRes.rows[0].username,
+            name: uRes.rows[0].name,
+            projectName: safeProject.name,
+            roomCode: roomInfo.code
+          }).catch(e => console.warn('[Room Created Mailer Warn]:', e.message));
+        }
+      }).catch(() => {});
 
     const io = req.app.get('socketio');
     if (io) {
-      io.emit('project_created', project);
+      io.emit('project_created', safeProject);
     }
 
     res.status(201).json({
       success: true,
       message: 'Sala creada con éxito.',
-      project
+      project: safeProject
     });
   } catch (error) {
     console.error('[API Create Project Error]:', error.message);
@@ -164,34 +156,10 @@ router.post('/projects', authenticateToken, async (req, res) => {
 });
 
 /**
- * Helper to enforce that the requester is the OWNER or an accepted MEMBER of the room (OWASP A01)
- */
-async function getRoomAccess(projectId, reqUser) {
-  if (!reqUser) return { hasAccess: false, notMember: true, isOwner: false };
-  const projRes = await db.query(
-    "SELECT id, name, owner_id, status FROM projects WHERE id = $1 AND (status IS NULL OR status != 'DELETED')",
-    [projectId]
-  );
-  if (projRes.rows.length === 0) return { hasAccess: false, notFound: true };
-  const project = projRes.rows[0];
-  if (Number(project.owner_id) === Number(reqUser.id)) {
-    return { hasAccess: true, isOwner: true, role: 'OWNER', project };
-  }
-  const memberRes = await db.query(
-    'SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2',
-    [projectId, reqUser.id]
-  );
-  if (memberRes.rows.length > 0) {
-    return { hasAccess: true, isOwner: false, role: memberRes.rows[0].role, project };
-  }
-  return { hasAccess: false, notMember: true, isOwner: false, project };
-}
-
-/**
  * GET /api/projects/:id
- * Returns single room details, owner info and list of members
+ * Returns single room details (without room_seed), owner info and list of members
  */
-router.get('/projects/:id', optionalToken, async (req, res) => {
+router.get('/projects/:id', authenticateToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
     const access = await getRoomAccess(projectId, req.user);
@@ -203,14 +171,14 @@ router.get('/projects/:id', optionalToken, async (req, res) => {
     if (!access.hasAccess) {
       return res.status(403).json({
         error: 'Esta sala es privada y requiere autorización de membresía o un código de acceso temporal de 5 minutos.',
-        notMember: true,
-        projectId: access.project ? access.project.id : projectId,
-        projectName: access.project ? access.project.name : 'Sala Privada'
+        notMember: true
       });
     }
 
     const query = `
-      SELECT p.*, u.username as owner_username, COALESCE(u.custom_avatar, u.avatar_url) as owner_avatar
+      SELECT p.id, p.name, p.description, p.github_repo, p.context_markdown,
+             p.owner_id, p.status, p.deleted_at, p.created_at, p.updated_at,
+             u.username as owner_username, COALESCE(u.custom_avatar, u.avatar_url) as owner_avatar
       FROM projects p
       LEFT JOIN users u ON u.id = p.owner_id
       WHERE p.id = $1
@@ -316,9 +284,17 @@ router.post('/projects/:id/repos', optionalToken, async (req, res) => {
  * Updates room status: 'ACTIVE', 'SUSPENDED', 'DELETED'
  * Preserves all completed task history in user profiles!
  */
-router.patch('/projects/:id/status', optionalToken, async (req, res) => {
+router.patch('/projects/:id/status', authenticateToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.isOwner) {
+      return res.status(403).json({ error: 'Solo el líder de la sala puede cambiar su estado.' });
+    }
+
     const { status } = req.body;
 
     const allowed = ['ACTIVE', 'SUSPENDED', 'DELETED'];
@@ -332,7 +308,7 @@ router.patch('/projects/:id/status', optionalToken, async (req, res) => {
           deleted_at = CASE WHEN $1 = 'DELETED' THEN CURRENT_TIMESTAMP ELSE NULL END,
           updated_at = CURRENT_TIMESTAMP 
       WHERE id = $2 
-      RETURNING *
+      RETURNING id, name, description, github_repo, owner_id, status, deleted_at, created_at, updated_at
     `;
     const result = await db.query(updateQuery, [status, projectId]);
 
@@ -368,9 +344,16 @@ router.patch('/projects/:id/status', optionalToken, async (req, res) => {
  * DELETE /api/projects/:id
  * Permanently soft-deletes a room, preserving all tasks and history in user profiles
  */
-router.delete('/projects/:id', optionalToken, async (req, res) => {
+router.delete('/projects/:id', authenticateToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.isOwner) {
+      return res.status(403).json({ error: 'Solo el líder de la sala puede eliminarla.' });
+    }
 
     const updateQuery = `
       UPDATE projects 
@@ -378,7 +361,7 @@ router.delete('/projects/:id', optionalToken, async (req, res) => {
           deleted_at = CURRENT_TIMESTAMP, 
           updated_at = CURRENT_TIMESTAMP 
       WHERE id = $1 
-      RETURNING *
+      RETURNING id, name, description, github_repo, owner_id, status, deleted_at, created_at, updated_at
     `;
     const result = await db.query(updateQuery, [projectId]);
 
@@ -455,7 +438,9 @@ router.post('/projects/join', authenticateToken, async (req, res) => {
     }
 
     const cleanCode = code.trim().toUpperCase();
-    const allProjectsRes = await db.query('SELECT id, name, room_seed, owner_id FROM projects');
+    const allProjectsRes = await db.query(
+      "SELECT id, name, room_seed, owner_id FROM projects WHERE (status IS NULL OR status != 'DELETED')"
+    );
 
     let matchedProject = null;
 
@@ -922,7 +907,7 @@ router.patch('/tasks/:id/status', authenticateToken, async (req, res) => {
  * POST /api/tasks/:id/commit
  * Links a specific GitHub commit (hash, repo, message) to this task.
  */
-router.post('/tasks/:id/commit', optionalToken, async (req, res) => {
+router.post('/tasks/:id/commit', authenticateToken, async (req, res) => {
   try {
     const taskId = parseInt(req.params.id, 10);
     const { hash, message, repo } = req.body;
@@ -938,6 +923,11 @@ router.post('/tasks/:id/commit', optionalToken, async (req, res) => {
     }
     const task = taskRes.rows[0];
 
+    const access = await getRoomAccess(task.project_id, req.user);
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
     // Determine target repository
     const projRes = await db.query('SELECT github_repo FROM projects WHERE id = $1', [task.project_id]);
     let targetRepo = 'edwin-esquivel-ADSO/GitFlow';
@@ -948,13 +938,13 @@ router.post('/tasks/:id/commit', optionalToken, async (req, res) => {
     }
 
     const commitUrl = `https://github.com/${targetRepo}/commit/${cleanHash}`;
-    const authorUsername = req.user ? req.user.username : 'developer';
+    const authorUsername = req.user.username;
     const commitMsg = message && message.trim() ? message.trim() : `feat: avance en tarea #${taskId} [${targetRepo}]`;
 
     const { commit: savedCommit } = await upsertCommitRecord({
       projectId: task.project_id,
       taskId,
-      userId: req.user ? req.user.id : 1,
+      userId: req.user.id,
       hash: cleanHash,
       message: commitMsg,
       authorName: authorUsername,
@@ -1118,6 +1108,13 @@ router.get('/projects/:id/documents', optionalToken, async (req, res) => {
 router.post('/projects/:id/documents', authenticateToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
     const { folder_name = 'General', title, file_type = 'md', file_url = '', content_markdown = '' } = req.body;
 
     if (!title || title.trim() === '') {
@@ -1291,6 +1288,13 @@ router.delete('/projects/:id/documents/:docId', authenticateToken, async (req, r
 router.put('/projects/:id/context', authenticateToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
     const { context_markdown } = req.body;
 
     const updateQuery = `
@@ -1340,7 +1344,10 @@ router.get('/users/profile/me', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.id;
 
-    const userRes = await db.query('SELECT * FROM users WHERE id = $1', [userId]);
+    const userRes = await db.query(
+      'SELECT id, username, name, email, bio, avatar_url, custom_avatar, created_at FROM users WHERE id = $1',
+      [userId]
+    );
     if (userRes.rows.length === 0) {
       return res.status(404).json({ error: 'Usuario no encontrado.' });
     }
@@ -1348,21 +1355,34 @@ router.get('/users/profile/me', authenticateToken, async (req, res) => {
 
     // Personal completed tasks (preserves tasks even if the room is deleted or suspended)
     const completedTasksRes = await db.query(`
-      SELECT t.*, p.name as project_name, COALESCE(p.status, 'ACTIVE') as project_status 
+      SELECT t.id, t.project_id, t.title, t.status, t.priority, t.completed_at, t.updated_at,
+             p.name as project_name, COALESCE(p.status, 'ACTIVE') as project_status 
       FROM tasks t
       LEFT JOIN projects p ON p.id = t.project_id
-      WHERE t.assigned_to_user_id = $1 AND (t.status = 'DONE' OR t.is_archived = true)
+      WHERE t.assigned_to_user_id = $1 AND t.status = 'DONE'
       ORDER BY t.completed_at DESC NULLS LAST
     `, [userId]);
 
-    // Personal commits (case-insensitive author match)
+    // Uncapped count of verified non-faulty commits (fixes previous LIMIT 20 cap)
+    const commitsCountRes = await db.query(`
+      SELECT COUNT(DISTINCT id)::int AS cnt
+      FROM commits
+      WHERE (user_id = $1 OR LOWER(author_name) = LOWER($2))
+        AND COALESCE(is_faulty, FALSE) = FALSE
+    `, [userId, userProfile.username]);
+
+    // Recent commits preview
     const commitsRes = await db.query(`
-      SELECT * FROM commits WHERE user_id = $1 OR LOWER(author_name) = LOWER($2) ORDER BY timestamp DESC LIMIT 20
+      SELECT id, project_id, task_id, hash, message, author_name, url, is_faulty, timestamp
+      FROM commits
+      WHERE user_id = $1 OR LOWER(author_name) = LOWER($2)
+      ORDER BY timestamp DESC
+      LIMIT 25
     `, [userId, userProfile.username]);
 
     const completedCount = completedTasksRes.rows.length;
-    const commitsCount = commitsRes.rows.length;
-    const impactScore = (commitsCount * 10) + (completedCount * 25);
+    const commitsCount = commitsCountRes.rows[0]?.cnt || 0;
+    const impactScore = calculateImpactScore({ verifiedCommits: commitsCount, completedTasks: completedCount });
 
     res.json({
       success: true,
@@ -1374,6 +1394,7 @@ router.get('/users/profile/me', authenticateToken, async (req, res) => {
         bio: userProfile.bio,
         avatar_url: userProfile.avatar_url,
         custom_avatar: userProfile.custom_avatar || userProfile.avatar_url,
+        created_at: userProfile.created_at,
         stats: {
           completedTasksCount: completedCount,
           commitsCount,
@@ -1391,12 +1412,24 @@ router.get('/users/profile/me', authenticateToken, async (req, res) => {
 
 /**
  * PATCH /api/users/profile/me
- * Updates custom avatar, photo/icon, display name and bio
+ * Updates custom avatar (https:// only), display name and bio
  */
 router.patch('/users/profile/me', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.id;
     const { name, custom_avatar, bio } = req.body;
+
+    let safeAvatar = null;
+    if (custom_avatar !== undefined && custom_avatar !== null && String(custom_avatar).trim() !== '') {
+      const trimmedAvatar = String(custom_avatar).trim();
+      if (!/^https:\/\//i.test(trimmedAvatar)) {
+        return res.status(400).json({ error: 'La URL del avatar debe comenzar con https://.' });
+      }
+      safeAvatar = trimmedAvatar;
+    }
+
+    const safeName = name !== undefined && name !== null ? String(name).trim().slice(0, 120) : null;
+    const safeBio = bio !== undefined && bio !== null ? String(bio).trim().slice(0, 500) : null;
 
     const updateQuery = `
       UPDATE users 
@@ -1407,7 +1440,7 @@ router.patch('/users/profile/me', authenticateToken, async (req, res) => {
       WHERE id = $4
       RETURNING id, username, name, email, avatar_url, custom_avatar, bio
     `;
-    const result = await db.query(updateQuery, [name, custom_avatar, bio, userId]);
+    const result = await db.query(updateQuery, [safeName, safeAvatar, safeBio, userId]);
 
     res.json({
       success: true,
@@ -1420,11 +1453,175 @@ router.patch('/users/profile/me', authenticateToken, async (req, res) => {
   }
 });
 
+/**
+ * GET /api/projects/:id/members
+ * Strictly returns members of a specific room without leaking emails.
+ */
+router.get('/projects/:id/members', authenticateToken, async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
+    const membersRes = await db.query(
+      `SELECT DISTINCT u.id AS user_id, u.id, u.username, u.name,
+              COALESCE(u.custom_avatar, u.avatar_url) AS avatar,
+              CASE WHEN p.owner_id = u.id THEN 'OWNER' ELSE COALESCE(pm.role, 'MEMBER') END AS role,
+              COALESCE(pm.joined_at, p.created_at) AS joined_at
+       FROM users u
+       JOIN projects p ON p.id = $1
+       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
+       WHERE p.owner_id = u.id OR pm.user_id IS NOT NULL
+       ORDER BY (CASE WHEN p.owner_id = u.id THEN 0 ELSE 1 END) ASC, joined_at ASC`,
+      [projectId]
+    );
+
+    res.json({ success: true, members: membersRes.rows });
+  } catch (error) {
+    console.error('[API Room Members Error]:', error.message);
+    res.status(500).json({ error: 'Error al consultar miembros de la sala.' });
+  }
+});
+
+/**
+ * GET /api/projects/:projectId/members/:userId/profile
+ * Zero-Trust Teammate Profile View:
+ * - Requester must belong to :projectId (403 otherwise)
+ * - Target must belong to the same :projectId (404 otherwise, preventing ID enumeration)
+ * - Never exposes email, github_id, room_seed, repo slugs, or private tasks/commits from other rooms
+ * - Non-shared rooms return project_id: null, is_shared: false, can_enter: false
+ */
+router.get('/projects/:projectId/members/:userId/profile', authenticateToken, async (req, res) => {
+  try {
+    const projectId = parseInt(req.params.projectId, 10);
+    const targetUserId = parseInt(req.params.userId, 10);
+
+    if (!Number.isInteger(projectId) || projectId <= 0 || !Number.isInteger(targetUserId) || targetUserId <= 0) {
+      return res.status(400).json({ error: 'Identificadores inválidos.' });
+    }
+
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No tienes acceso a esta sala.' });
+    }
+
+    // Verify target belongs to the exact same room and select public fields ONLY
+    const targetRes = await db.query(
+      `SELECT u.id, u.username, u.name,
+              COALESCE(u.custom_avatar, u.avatar_url) AS avatar_url,
+              u.bio,
+              u.created_at AS member_since,
+              CASE WHEN p.owner_id = u.id THEN 'OWNER' ELSE pm.role END AS current_room_role,
+              COALESCE(pm.joined_at, p.created_at) AS current_room_joined_at
+       FROM users u
+       JOIN projects p ON p.id = $1 AND (p.status IS NULL OR p.status != 'DELETED')
+       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
+       WHERE u.id = $2
+         AND (p.owner_id = u.id OR pm.user_id IS NOT NULL)
+       LIMIT 1`,
+      [projectId, targetUserId]
+    );
+
+    if (targetRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Miembro no encontrado en esta sala.' });
+    }
+    const target = targetRes.rows[0];
+
+    const [roomsRes, roomStatsRes, globalStatsRes] = await Promise.all([
+      db.query(
+        `SELECT p.id, p.name, COALESCE(p.status, 'ACTIVE') AS status,
+                CASE WHEN p.owner_id = $1 THEN 'OWNER' ELSE COALESCE(pm_t.role, 'MEMBER') END AS role,
+                (p.owner_id = $2 OR pm_v.user_id IS NOT NULL) AS is_shared
+         FROM projects p
+         LEFT JOIN project_members pm_t ON pm_t.project_id = p.id AND pm_t.user_id = $1
+         LEFT JOIN project_members pm_v ON pm_v.project_id = p.id AND pm_v.user_id = $2
+         WHERE (p.status IS NULL OR p.status != 'DELETED')
+           AND (p.owner_id = $1 OR pm_t.user_id IS NOT NULL)
+         ORDER BY is_shared DESC, p.name ASC`,
+        [targetUserId, req.user.id]
+      ),
+      db.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM tasks t WHERE t.project_id = $1 AND t.assigned_to_user_id = $2 AND t.status = 'DONE') AS completed_tasks,
+           (SELECT COUNT(DISTINCT c.id)::int FROM commits c WHERE c.project_id = $1 AND (c.user_id = $2 OR LOWER(c.author_name) = LOWER($3)) AND COALESCE(c.is_faulty, FALSE) = FALSE) AS verified_commits`,
+        [projectId, targetUserId, target.username]
+      ),
+      db.query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM tasks t WHERE t.assigned_to_user_id = $1 AND t.status = 'DONE') AS completed_tasks,
+           (SELECT COUNT(DISTINCT c.id)::int FROM commits c WHERE (c.user_id = $1 OR LOWER(c.author_name) = LOWER($2)) AND COALESCE(c.is_faulty, FALSE) = FALSE) AS verified_commits`,
+        [targetUserId, target.username]
+      )
+    ]);
+
+    const rStats = roomStatsRes.rows[0] || { completed_tasks: 0, verified_commits: 0 };
+    const gStats = globalStatsRes.rows[0] || { completed_tasks: 0, verified_commits: 0 };
+
+    const safeRooms = roomsRes.rows.map(r => {
+      const shared = Boolean(r.is_shared);
+      return {
+        project_id: shared ? r.id : null,
+        name: r.name,
+        status: r.status,
+        role: r.role,
+        is_shared: shared,
+        can_enter: shared
+      };
+    });
+
+    res.json({
+      success: true,
+      profile: {
+        id: target.id,
+        username: target.username,
+        name: target.name,
+        avatar_url: target.avatar_url,
+        bio: target.bio || 'Desarrollador en GitFlow',
+        member_since: target.member_since,
+        current_room: {
+          project_id: projectId,
+          role: target.current_room_role,
+          joined_at: target.current_room_joined_at,
+          stats: {
+            completed_tasks: rStats.completed_tasks,
+            verified_commits: rStats.verified_commits,
+            impact_score: calculateImpactScore({
+              verifiedCommits: rStats.verified_commits,
+              completedTasks: rStats.completed_tasks
+            })
+          }
+        },
+        global_stats: {
+          completed_tasks: gStats.completed_tasks,
+          verified_commits: gStats.verified_commits,
+          impact_score: calculateImpactScore({
+            verifiedCommits: gStats.verified_commits,
+            completedTasks: gStats.completed_tasks
+          }),
+          active_rooms_count: safeRooms.filter(r => r.status === 'ACTIVE').length
+        },
+        rooms: safeRooms
+      }
+    });
+  } catch (error) {
+    console.error('[API Teammate Profile Error]:', error.message);
+    res.status(500).json({ error: 'Error al consultar el perfil del miembro.' });
+  }
+});
+
 // -----------------------------------------------------------------------------
 // 5. ANALYTICS & DASHBOARD METRICS
 // -----------------------------------------------------------------------------
 
-router.get('/projects/:id/dashboard', optionalToken, async (req, res) => {
+router.get('/projects/:id/dashboard', authenticateToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
     const access = await getRoomAccess(projectId, req.user);
@@ -1482,14 +1679,13 @@ router.get('/projects/:id/dashboard', optionalToken, async (req, res) => {
       doneTasksRes.rows.map(r => [Number(r.assigned_to_user_id), parseInt(r.done_count, 10) || 0])
     );
 
-    const memberRows = roomUsersRes.rows.length > 0
-      ? roomUsersRes.rows
-      : (await db.query('SELECT id, username, name, avatar_url, custom_avatar FROM users')).rows;
+    const memberRows = roomUsersRes.rows;
 
     const contributors = memberRows.map(user => {
       const uname = (user.username || '').toLowerCase();
       const userCommits = commitsRes.rows.filter(
-        c => Number(c.user_id) === Number(user.id) || (c.author_name || '').toLowerCase() === uname
+        c => (Number(c.user_id) === Number(user.id) || (c.author_name || '').toLowerCase() === uname)
+          && c.is_faulty !== true
       );
       const completedTasks = doneByUser.get(Number(user.id)) || 0;
       return {
@@ -1499,7 +1695,7 @@ router.get('/projects/:id/dashboard', optionalToken, async (req, res) => {
         avatar_url: user.custom_avatar || user.avatar_url,
         commits_count: userCommits.length,
         completed_tasks: completedTasks,
-        impact_score: (userCommits.length * 10) + (completedTasks * 25)
+        impact_score: calculateImpactScore({ verifiedCommits: userCommits.length, completedTasks })
       };
     }).sort((a, b) => b.impact_score - a.impact_score || b.commits_count - a.commits_count);
 
@@ -1610,9 +1806,25 @@ router.get('/projects/:id/github-activity', optionalToken, async (req, res) => {
   }
 });
 
-router.get('/users', optionalToken, async (req, res) => {
+router.get('/users', authenticateToken, async (req, res) => {
   try {
-    const usersRes = await db.query('SELECT id, username, name, avatar_url, custom_avatar, email FROM users ORDER BY id ASC');
+    // Only return teammates who share at least one non-deleted room with req.user, NEVER exposing email
+    const usersRes = await db.query(
+      `SELECT DISTINCT u.id, u.username, u.name, u.avatar_url, u.custom_avatar
+       FROM users u
+       WHERE u.id = $1
+          OR EXISTS (
+            SELECT 1
+            FROM projects p
+            LEFT JOIN project_members pm_me ON pm_me.project_id = p.id AND pm_me.user_id = $1
+            LEFT JOIN project_members pm_u ON pm_u.project_id = p.id AND pm_u.user_id = u.id
+            WHERE (p.status IS NULL OR p.status != 'DELETED')
+              AND (p.owner_id = $1 OR pm_me.user_id IS NOT NULL)
+              AND (p.owner_id = u.id OR pm_u.user_id IS NOT NULL)
+          )
+       ORDER BY u.id ASC`,
+      [req.user.id]
+    );
     res.json({ success: true, users: usersRes.rows });
   } catch (error) {
     res.status(500).json({ error: 'Error al obtener usuarios.' });
@@ -1844,7 +2056,17 @@ router.post('/projects/:id/rollback', authenticateToken, async (req, res) => {
  */
 router.get('/cron/digest', async (req, res) => {
   try {
-    const hours = parseFloat(req.query.hours) || 2;
+    const cronSecret = (process.env.CRON_SECRET || '').trim();
+    if (cronSecret) {
+      const authHeader = req.headers['authorization'] || '';
+      if (authHeader !== `Bearer ${cronSecret}`) {
+        return res.status(401).json({ error: 'Acceso no autorizado al cron.' });
+      }
+    } else if (process.env.NODE_ENV === 'production') {
+      return res.status(401).json({ error: 'CRON_SECRET requerido en producción.' });
+    }
+
+    const hours = parseFloat(req.query.hours) || 3;
     const result = await flushDueRoomDigests({ inactivityHours: hours });
     res.json({ success: true, ...result });
   } catch (error) {

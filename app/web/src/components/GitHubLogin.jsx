@@ -8,7 +8,7 @@ export default function GitHubLogin() {
   const navigate = useNavigate();
   const location = useLocation();
   
-  const [activeTab, setActiveTab] = useState('verification'); // 'verification' | 'oauth'
+  const [activeTab, setActiveTab] = useState('oauth'); // Default to safest GitHub OAuth flow
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -31,6 +31,8 @@ export default function GitHubLogin() {
         setErrorNotice('Falta configurar la variable GITHUB_CLIENT_SECRET en las Environment Variables de Vercel.');
       } else if (errParam === 'oauth_token_exchange_failed') {
         setErrorNotice('Fallo en el intercambio de token con GitHub. Revisa que el Client Secret coincida con el de la App.');
+      } else if (errParam === 'invalid_oauth_state') {
+        setErrorNotice('La verificación de seguridad OAuth (CSRF) expiró. Por favor intenta iniciar sesión nuevamente.');
       } else {
         setErrorNotice('Error en la autenticación con GitHub. Por favor verifica las credenciales e intenta nuevamente.');
       }
@@ -56,15 +58,16 @@ export default function GitHubLogin() {
     e.preventDefault();
     setErrorNotice(null);
 
-    const cleanUsername = username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-    if (!cleanUsername) {
-      setErrorNotice('Por favor ingresa tu nombre de usuario de GitHub.');
+    const cleanUsername = username.trim();
+    const ghRegex = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
+    if (!cleanUsername || !ghRegex.test(cleanUsername)) {
+      setErrorNotice('Ingresa un usuario de GitHub válido (solo letras, números y guiones).');
       return;
     }
 
     const cleanEmail = email.trim().toLowerCase();
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+    if (!cleanEmail || cleanEmail.length > 254 || !emailRegex.test(cleanEmail)) {
       setErrorNotice('Por favor ingresa un correo electrónico válido para seguridad y antifraude.');
       return;
     }

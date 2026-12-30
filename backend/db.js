@@ -422,6 +422,10 @@ async function query(text, params = []) {
       return res;
     } catch (error) {
       console.error(`[SQL Execution Error]:`, error.message, `\nQuery: ${text}`);
+      // Fail closed in production so transient DB errors never leak mock seed users/projects
+      if (process.env.NODE_ENV === 'production') {
+        throw error;
+      }
       return executeMockFallback(text, params);
     }
   }

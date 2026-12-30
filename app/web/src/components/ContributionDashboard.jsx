@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
+import MemberProfileModal from './MemberProfileModal';
 import { 
   GitCommit, 
   CheckCircle2, 
@@ -19,6 +20,7 @@ export default function ContributionDashboard({ projectId = 1 }) {
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState(null);
+  const [selectedMemberId, setSelectedMemberId] = useState(null);
 
   const fetchStats = async () => {
     try {
@@ -182,9 +184,12 @@ export default function ContributionDashboard({ projectId = 1 }) {
 
         <div className="p-4 sm:p-6 space-y-3">
           {contributors.map((member, index) => (
-            <div 
+            <button
               key={member.id}
-              className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-slate-50 dark:bg-dark-900/80 border border-slate-200 dark:border-slate-800 hover:border-brand-cyan/40 transition-all shadow-xs"
+              type="button"
+              onClick={() => setSelectedMemberId(member.id)}
+              className="w-full text-left flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-slate-50 dark:bg-dark-900/80 border border-slate-200 dark:border-slate-800 hover:border-brand-cyan/50 transition-all shadow-xs cursor-pointer"
+              title={`Ver perfil seguro de @${member.username}`}
             >
               <div className="flex items-center gap-3">
                 <span className="text-sm font-mono font-bold text-slate-500 dark:text-slate-400 w-5">
@@ -197,7 +202,7 @@ export default function ContributionDashboard({ projectId = 1 }) {
                 />
                 <div>
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white">{member.name || member.username}</h4>
-                  <span className="text-xs text-slate-600 dark:text-slate-400 font-mono">@{member.username}</span>
+                  <span className="text-xs text-slate-600 dark:text-slate-400 font-mono">@{member.username} · Ver perfil</span>
                 </div>
               </div>
 
@@ -217,10 +222,17 @@ export default function ContributionDashboard({ projectId = 1 }) {
                   </span>
                 </div>
               </div>
-            </div>
+            </button>
           ))}
         </div>
       </div>
+
+      <MemberProfileModal
+        projectId={projectId}
+        userId={selectedMemberId}
+        isOpen={Boolean(selectedMemberId)}
+        onClose={() => setSelectedMemberId(null)}
+      />
 
     </div>
   );

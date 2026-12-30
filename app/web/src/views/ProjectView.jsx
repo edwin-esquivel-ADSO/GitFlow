@@ -18,6 +18,7 @@ import RoomChatbot from '../components/RoomChatbot';
 import CreateRoomModal from '../components/CreateRoomModal';
 import JoinRoomModal from '../components/JoinRoomModal';
 import DynamicSecurityCode from '../components/DynamicSecurityCode';
+import MemberProfileModal from '../components/MemberProfileModal';
 import { 
   Layers, 
   FileText, 
@@ -73,6 +74,7 @@ export default function ProjectView() {
   const [addingRepo, setAddingRepo] = useState(false);
   const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
   const [isCodeModalOpen, setIsCodeModalOpen] = useState(false);
+  const [selectedProfileUserId, setSelectedProfileUserId] = useState(null);
   const [telemetryRefreshKey, setTelemetryRefreshKey] = useState(0);
   const [webhookCopied, setWebhookCopied] = useState(false);
 
@@ -782,6 +784,14 @@ export default function ProjectView() {
         </div>
       )}
 
+      {/* Member Profile Read-Only Modal */}
+      <MemberProfileModal
+        projectId={projectId}
+        userId={selectedProfileUserId}
+        isOpen={Boolean(selectedProfileUserId)}
+        onClose={() => setSelectedProfileUserId(null)}
+      />
+
       {/* Mobile Room Invite Code Modal */}
       {isCodeModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-sm animate-fade-in font-sans">
@@ -856,27 +866,21 @@ export default function ProjectView() {
 
             {/* Members List */}
             <div className="my-4 space-y-2.5 max-h-[50vh] overflow-y-auto pr-1">
-              {(project?.members && project.members.length > 0 ? project.members : [
-                {
-                  id: 1,
-                  user_id: project?.owner_id || 1,
-                  username: project?.owner_username || 'edwin-esquivel',
-                  name: 'Edwin Esquivel',
-                  role: 'OWNER',
-                  avatar: project?.owner_avatar || 'https://avatars.githubusercontent.com/u/10101?v=4',
-                  joined_at: project?.created_at || new Date().toISOString()
-                }
-              ]).map((member, idx) => {
-                const isLeader = member.user_id === project?.owner_id || member.role === 'OWNER' || (project?.owner_username && member.username?.toLowerCase() === project.owner_username.toLowerCase());
+              {(project?.members || []).map((member, idx) => {
+                const memberUserId = member.user_id || member.id;
+                const isLeader = Number(memberUserId) === Number(project?.owner_id) || member.role === 'OWNER';
                 const isOnline = onlineUsers.some(u => 
-                  (u.id && member.user_id && Number(u.id) === Number(member.user_id)) ||
+                  (u.id && memberUserId && Number(u.id) === Number(memberUserId)) ||
                   (u.username && member.username && u.username.toLowerCase() === member.username.toLowerCase())
                 );
 
                 return (
-                  <div
+                  <button
                     key={member.id || idx}
-                    className="p-3 rounded-2xl bg-slate-50 dark:bg-dark-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
+                    type="button"
+                    onClick={() => setSelectedProfileUserId(memberUserId)}
+                    className="w-full text-left p-3 rounded-2xl bg-slate-50 hover:bg-slate-100 dark:bg-dark-950 dark:hover:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-brand-cyan/50 flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                    aria-label={`Ver perfil de ${member.name || member.username}`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="relative shrink-0">
@@ -900,7 +904,7 @@ export default function ProjectView() {
                           </span>
                         </div>
                         <span className="text-[11px] text-cyan-700 dark:text-brand-cyan font-mono block">
-                          @{member.username}
+                          @{member.username} · Ver perfil
                         </span>
                         <span className="text-[10px] text-slate-400 font-mono block">
                           Unido: {member.joined_at ? new Date(member.joined_at).toLocaleDateString() : 'Activo'}
@@ -921,7 +925,7 @@ export default function ProjectView() {
                         </span>
                       )}
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>

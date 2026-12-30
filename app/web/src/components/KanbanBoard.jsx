@@ -92,28 +92,40 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
 
   const loadUsers = async () => {
     try {
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch('/api/users', { headers });
-      const data = await res.json();
-      if (data.success && Array.isArray(data.users)) {
-        const roomMembers = Array.isArray(project?.members) && project.members.length > 0
-          ? project.members.map(m => ({
+      let roomMembers = Array.isArray(project?.members) && project.members.length > 0
+        ? project.members.map(m => ({
+            id: m.user_id || m.id,
+            username: m.username,
+            name: m.name
+          }))
+        : [];
+
+      if (roomMembers.length === 0 && token) {
+        const res = await fetch(`/api/projects/${projectId}/members`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.success && Array.isArray(data.members)) {
+            roomMembers = data.members.map(m => ({
               id: m.user_id || m.id,
               username: m.username,
               name: m.name
-            }))
-          : data.users;
-        const unique = [];
-        const seenLower = new Set();
-        for (const u of roomMembers) {
-          const key = String(u.username || '').toLowerCase();
-          if (key && !seenLower.has(key)) {
-            seenLower.add(key);
-            unique.push(u);
+            }));
           }
         }
-        setTeamUsers(unique);
       }
+
+      const unique = [];
+      const seenLower = new Set();
+      for (const u of roomMembers) {
+        const key = String(u.username || '').toLowerCase();
+        if (key && !seenLower.has(key)) {
+          seenLower.add(key);
+          unique.push(u);
+        }
+      }
+      setTeamUsers(unique);
     } catch (err) {
       console.error('[Kanban] Error loading team users:', err);
     }
