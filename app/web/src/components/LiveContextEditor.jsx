@@ -250,10 +250,10 @@ export default function LiveContextEditor({ projectId = 1 }) {
           <div className="p-2.5 rounded-xl bg-purple-500/15 text-purple-700 dark:text-brand-violet border border-purple-500/25 shrink-0">
             <FileText className="w-5 h-5" />
           </div>
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              Editor Colaborativo en Vivo
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-bold">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+              <span>Editor Colaborativo en Vivo</span>
+              <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-bold whitespace-nowrap shrink-0 leading-tight">
                 WebSockets Sync
               </span>
             </h3>

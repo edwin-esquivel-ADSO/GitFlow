@@ -309,10 +309,10 @@ export default function ProjectDocuments({ projectId = 1, isOwner = false }) {
           <div className="p-2.5 rounded-xl bg-brand-violet/15 text-brand-violet border border-brand-violet/25 shrink-0">
             <BookOpen className="w-5 h-5" />
           </div>
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              Repositorio de Documentos & Contexto
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-brand-cyan/15 text-cyan-700 dark:text-brand-cyan border border-brand-cyan/30 font-semibold">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+              <span>Repositorio de Documentos & Contexto</span>
+              <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-brand-cyan/15 text-cyan-700 dark:text-brand-cyan border border-brand-cyan/30 font-semibold whitespace-nowrap shrink-0 leading-tight">
                 {documents.length} archivos
               </span>
             </h3>

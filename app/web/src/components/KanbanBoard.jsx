@@ -489,14 +489,14 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
       </div>
 
       {/* Kanban Columns Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 min-w-0">
         {COLUMNS.map(col => {
           const columnTasks = filteredTasks.filter(t => t.status === col.id);
 
           return (
             <div 
               key={col.id} 
-              className="flex flex-col rounded-2xl bg-slate-100/70 dark:bg-dark-900/40 border border-slate-200 dark:border-slate-800/80 p-3 min-h-[480px]"
+              className="flex flex-col min-w-0 rounded-2xl bg-slate-100/70 dark:bg-dark-900/40 border border-slate-200 dark:border-slate-800/80 p-3 min-h-[480px]"
             >
               {/* Column Header */}
               <div className="flex items-center justify-between mb-3 px-1">
@@ -1108,9 +1108,9 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-3 items-end">
                 <div>
-                  <label className="block text-xs font-mono text-slate-600 dark:text-slate-300 mb-1">Prioridad:</label>
+                  <label className="block text-xs font-mono text-slate-600 dark:text-slate-300 mb-1 whitespace-nowrap">Prioridad:</label>
                   <select
                     value={newPriority}
                     onChange={(e) => setNewPriority(e.target.value)}
@@ -1124,7 +1124,7 @@ export default function KanbanBoard({ projectId = 1, onSwitchToHistory, onSwitch
                 </div>
 
                 <div>
-                  <label className="block text-xs font-mono text-slate-600 dark:text-slate-300 mb-1">Asignar Desarrollador:</label>
+                  <label className="block text-xs font-mono text-slate-600 dark:text-slate-300 mb-1 whitespace-nowrap">Asignado:</label>
                   <select
                     value={newAssignedUser}
                     onChange={(e) => setNewAssignedUser(e.target.value)}

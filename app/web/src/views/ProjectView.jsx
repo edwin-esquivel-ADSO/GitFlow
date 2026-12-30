@@ -48,7 +48,7 @@ export default function ProjectView() {
   const { id } = useParams();
   const projectId = parseInt(id, 10) || 1;
   const { joinProject, onlineUsers } = useSocket();
-  const { user, token } = useAuth();
+  const { user, token, loading: authLoading } = useAuth();
   const { showToast, confirm } = useUIFeedback();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get('tab') || 'kanban';
@@ -98,10 +98,14 @@ export default function ProjectView() {
   const [docSubTab, setDocSubTab] = useState('repository');
 
   useEffect(() => {
-    if (!accessDenied) {
+    if (!authLoading && !token) {
+      navigate('/login', { replace: true });
+      return;
+    }
+    if (!accessDenied && token) {
       joinProject(projectId);
     }
-  }, [projectId, accessDenied]);
+  }, [projectId, accessDenied, authLoading, token, navigate]);
 
   useEffect(() => {
     async function fetchProject() {
@@ -290,7 +294,7 @@ export default function ProjectView() {
   const connectedRepos = project?.github_repos || (project?.github_repo ? project.github_repo.split(',').map(r => r.trim()).filter(Boolean) : ['edwin-esquivel-ADSO/GitFlow']);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-dark-950 flex flex-col md:flex-row transition-colors">
+    <div className="min-h-screen bg-slate-50 dark:bg-dark-950 flex flex-col md:flex-row transition-colors overflow-x-hidden">
       
       {/* 1. Desktop Left Sidebar */}
       <Sidebar 
@@ -309,7 +313,7 @@ export default function ProjectView() {
       />
 
       {/* 3. Main Project Working View Area */}
-      <main className="flex-1 p-4 md:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto w-full pb-24 md:pb-8">
+      <main className="flex-1 min-w-0 p-4 md:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto w-full pb-24 md:pb-8">
         
         {accessDenied ? (
           <div className="max-w-xl mx-auto my-12 p-8 rounded-3xl glass-panel border border-slate-200 dark:border-slate-800 bg-white dark:bg-dark-900/80 shadow-2xl text-center space-y-6 animate-fade-in">

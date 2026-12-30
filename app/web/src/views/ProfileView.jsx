@@ -70,9 +70,9 @@ export default function ProfileView() {
   // Edit states
   const { showToast } = useUIFeedback();
   const [isEditing, setIsEditing] = useState(false);
-  const [name, setName] = useState(user?.name || user?.username || INITIAL_PROFILE.name);
-  const [bio, setBio] = useState(user?.bio || INITIAL_PROFILE.bio);
-  const [selectedAvatar, setSelectedAvatar] = useState(user?.custom_avatar || user?.avatar_url || INITIAL_PROFILE.custom_avatar);
+  const [name, setName] = useState(user?.name || user?.username || '');
+  const [bio, setBio] = useState(user?.bio || '');
+  const [selectedAvatar, setSelectedAvatar] = useState(user?.custom_avatar || user?.avatar_url || '');
   const [customAvatarInput, setCustomAvatarInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [uploadingCloudinary, setUploadingCloudinary] = useState(false);

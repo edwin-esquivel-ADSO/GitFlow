@@ -367,13 +367,13 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
             return (
               <div
                 key={c.hash}
-                className={`p-3 rounded-2xl border flex items-center justify-between gap-3 text-xs transition-colors ${
+                className={`p-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 text-xs transition-colors min-w-0 ${
                   c.is_faulty
                     ? 'bg-rose-500/5 dark:bg-rose-500/10 border-rose-500/30'
                     : 'bg-slate-50 dark:bg-dark-950 border-slate-200 dark:border-slate-800 hover:border-brand-cyan/30'
                 }`}
               >
-                <div className="flex items-center gap-3 truncate">
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
                   {c.is_faulty ? (
                     <span className="p-1.5 rounded-xl bg-rose-500/20 text-rose-500 shrink-0">
                       <AlertTriangle className="w-3.5 h-3.5" />
@@ -384,34 +384,34 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
                     </span>
                   )}
 
-                  <div className="truncate">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold text-slate-900 dark:text-white truncate">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-semibold text-slate-900 dark:text-white break-words line-clamp-2 sm:truncate">
                         {c.message}
                       </span>
                       {c.task_id && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-bold">
+                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 font-bold shrink-0">
                           #{c.task_id}
                         </span>
                       )}
                       {c.is_faulty && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold">
+                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-600 dark:text-rose-400 font-bold shrink-0">
                           Dañino / Falla
                         </span>
                       )}
                     </div>
                     {c.is_faulty && c.fault_reason && (
-                      <p className="text-[11px] font-mono text-rose-600 dark:text-rose-300 mt-0.5 truncate" title={c.fault_reason}>
+                      <p className="text-[11px] font-mono text-rose-600 dark:text-rose-300 mt-0.5 break-words" title={c.fault_reason}>
                         Motivo: {c.fault_reason}
                       </p>
                     )}
-                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 block mt-0.5">
+                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 block mt-0.5 truncate">
                       @{c.author_name} • {new Date(c.timestamp).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}
                     </span>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                   <button
                     type="button"
                     onClick={() => handleToggleFaulty(c.hash, c.is_faulty)}

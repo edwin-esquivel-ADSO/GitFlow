@@ -177,7 +177,7 @@ export default function ContributionDashboard({ projectId = 1 }) {
               </p>
             </div>
           </div>
-          <span className="text-xs font-mono font-bold text-slate-700 dark:text-slate-300">
+          <span className="text-xs font-mono font-bold text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0">
             {contributors.length} desarrolladores
           </span>
         </div>
@@ -202,7 +202,7 @@ export default function ContributionDashboard({ projectId = 1 }) {
                 />
                 <div>
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white">{member.name || member.username}</h4>
-                  <span className="text-xs text-slate-600 dark:text-slate-400 font-mono">@{member.username} · Ver perfil</span>
+                  <span className="text-xs text-slate-600 dark:text-slate-400 font-mono whitespace-nowrap">@{member.username} · Ver perfil</span>
                 </div>
               </div>
 
