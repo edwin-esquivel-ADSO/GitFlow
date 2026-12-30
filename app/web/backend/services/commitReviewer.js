@@ -184,18 +184,29 @@ async function runGeminiReview({ commitHash, commitMessage, task, diffText, stat
 
   const configuredModel = (process.env.GEMINI_MODEL || '').trim();
   const modelsToTry = Array.from(
-    new Set([configuredModel, 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean))
+    new Set([configuredModel, 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean))
   );
-  let lastError = null;
+  const errors = [];
+  const deadlineMs = Date.now() + 26000;
 
   for (const model of modelsToTry) {
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs < 2500) break;
+    const perModelTimeout = Math.min(12000, remainingMs);
+
     try {
-      const requestBody = (withNoThinking) => ({
+      const thinkingConfig = /^gemini-3/i.test(model)
+        ? { thinkingLevel: 'LOW' }
+        : /^gemini-2\.5/i.test(model)
+        ? { thinkingBudget: 0 }
+        : null;
+
+      const requestBody = (withThinking) => ({
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: {
           responseMimeType: 'application/json',
           temperature: 0.1,
-          ...(withNoThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+          ...(withThinking && thinkingConfig ? { thinkingConfig } : {})
         }
       });
 
@@ -204,23 +215,33 @@ async function runGeminiReview({ commitHash, commitMessage, task, diffText, stat
         res = await axios.post(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
           requestBody(true),
-          { timeout: 25000 }
+          { timeout: perModelTimeout }
         );
       } catch (firstErr) {
-        if (firstErr.response?.status === 400 && /thinking/i.test(firstErr.response?.data?.error?.message || '')) {
+        if (
+          thinkingConfig &&
+          firstErr.response?.status === 400 &&
+          /thinking/i.test(firstErr.response?.data?.error?.message || '')
+        ) {
           res = await axios.post(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
             requestBody(false),
-            { timeout: 25000 }
+            { timeout: Math.min(10000, Math.max(2500, deadlineMs - Date.now())) }
           );
         } else {
           throw firstErr;
         }
       }
 
-      const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const parts = res.data?.candidates?.[0]?.content?.parts || [];
+      const rawText = parts
+        .filter(p => !p.thought && typeof p.text === 'string')
+        .map(p => p.text)
+        .join('')
+        .trim() || parts[0]?.text || '';
+      const text = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
       if (!text) {
-        lastError = `Respuesta vacía de ${model}`;
+        errors.push(`${model}: respuesta vacía`);
         continue;
       }
       const parsed = JSON.parse(text);
@@ -249,13 +270,15 @@ async function runGeminiReview({ commitHash, commitMessage, task, diffText, stat
     } catch (err) {
       const status = err.response?.status;
       const msg = err.response?.data?.error?.message || err.message;
-      lastError = `${model} (${status || 'error'}): ${String(msg || '').slice(0, 140)}`;
-      console.warn('[CommitReviewer Gemini Warn]:', lastError);
-      if (status !== 404) break;
+      const shortErr = `${model} (${status || 'error'}): ${String(msg || '').slice(0, 110)}`;
+      errors.push(shortErr);
+      console.warn('[CommitReviewer Gemini Warn]:', shortErr);
+      // Stop immediately only on authentication/permission failures
+      if (status === 401 || status === 403) break;
     }
   }
 
-  return { skipped: true, reason: lastError || 'Error desconocido al llamar Gemini.' };
+  return { skipped: true, reason: errors.join(' | ').slice(0, 400) || 'Error desconocido al llamar Gemini.' };
 }
 
 function computeWorstStatus(findings) {
