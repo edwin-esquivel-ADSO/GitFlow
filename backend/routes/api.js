@@ -413,6 +413,14 @@ router.delete('/projects/:id', optionalToken, async (req, res) => {
 router.get('/projects/:id/security-code', authenticateToken, async (req, res) => {
   try {
     const projectId = parseInt(req.params.id, 10);
+    const access = await getRoomAccess(projectId, req.user);
+    if (access.notFound) {
+      return res.status(404).json({ error: 'Sala no encontrada.' });
+    }
+    if (!access.hasAccess) {
+      return res.status(403).json({ error: 'No perteneces a esta sala.', notMember: true });
+    }
+
     const projRes = await db.query('SELECT id, room_seed, owner_id FROM projects WHERE id = $1', [projectId]);
 
     if (projRes.rows.length === 0) {

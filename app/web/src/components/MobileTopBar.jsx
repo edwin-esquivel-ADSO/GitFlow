@@ -56,10 +56,10 @@ export default function MobileTopBar({ projectName = 'GitFlow', onOpenRoomsModal
         <button
           onClick={onOpenJoinModal}
           className="p-1.5 px-2 rounded-xl bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/30 text-[11px] font-mono font-bold flex items-center gap-1"
-          title="Unirse a sala con código"
+          title="Unirse a otra sala con código"
         >
           <KeyRound className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Código</span>
+          <span className="hidden sm:inline">Unirse</span>
         </button>
 
         <button

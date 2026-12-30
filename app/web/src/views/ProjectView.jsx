@@ -17,6 +17,7 @@ import ContributionDashboard from '../components/ContributionDashboard';
 import RoomChatbot from '../components/RoomChatbot';
 import CreateRoomModal from '../components/CreateRoomModal';
 import JoinRoomModal from '../components/JoinRoomModal';
+import DynamicSecurityCode from '../components/DynamicSecurityCode';
 import { 
   Layers, 
   FileText, 
@@ -71,6 +72,7 @@ export default function ProjectView() {
   const [newRepoInput, setNewRepoInput] = useState('');
   const [addingRepo, setAddingRepo] = useState(false);
   const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
+  const [isCodeModalOpen, setIsCodeModalOpen] = useState(false);
   const [telemetryRefreshKey, setTelemetryRefreshKey] = useState(0);
   const [webhookCopied, setWebhookCopied] = useState(false);
 
@@ -436,6 +438,19 @@ export default function ProjectView() {
 
           {/* Right Header Actions: Online Badge + Suspend / Delete Room Controls */}
           <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+            {/* Mobile-only Invite / Room Code Modal Trigger */}
+            {project?.status !== 'DELETED' && (
+              <button
+                type="button"
+                onClick={() => setIsCodeModalOpen(true)}
+                className="md:hidden flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-700 dark:text-brand-cyan border border-cyan-500/35 text-xs font-mono font-bold transition-all shadow-xs"
+                title="Ver y copiar código de invitación de esta sala"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Código</span>
+              </button>
+            )}
+
             {/* Members List Modal Trigger Button */}
             <button
               type="button"
@@ -767,6 +782,42 @@ export default function ProjectView() {
         </div>
       )}
 
+      {/* Mobile Room Invite Code Modal */}
+      {isCodeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-sm animate-fade-in font-sans">
+          <div className="glass-panel w-full max-w-sm p-5 rounded-3xl border border-slate-300 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-cyan-600 dark:text-brand-cyan" />
+                  Código de Invitación
+                </h3>
+                <p className="text-[11px] text-slate-500 font-mono">
+                  Comparte este código para unirse a {project?.name || 'esta sala'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCodeModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <DynamicSecurityCode projectId={projectId} />
+
+            <button
+              type="button"
+              onClick={() => setIsCodeModalOpen(false)}
+              className="w-full py-2 rounded-xl text-xs font-bold bg-slate-900 dark:bg-slate-800 text-white dark:text-brand-cyan border border-slate-700"
+            >
+              Cerrar
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Miembros de la Sala Modal */}
       {isMembersModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-dark-950/80 backdrop-blur-sm animate-fade-in font-sans">
@@ -795,6 +846,13 @@ export default function ProjectView() {
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Mobile Room Invite Code inside Members Modal */}
+            {project?.status !== 'DELETED' && (
+              <div className="md:hidden mt-4">
+                <DynamicSecurityCode projectId={projectId} />
+              </div>
+            )}
 
             {/* Members List */}
             <div className="my-4 space-y-2.5 max-h-[50vh] overflow-y-auto pr-1">

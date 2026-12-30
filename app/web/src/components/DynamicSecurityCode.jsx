@@ -7,6 +7,7 @@ export default function DynamicSecurityCode({ projectId }) {
   const [codeData, setCodeData] = useState(null);
   const [secondsLeft, setSecondsLeft] = useState(300);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
 
   const fetchCode = async () => {
     // Only attempt fetch if a valid projectId and auth token exist
@@ -54,11 +55,48 @@ export default function DynamicSecurityCode({ projectId }) {
     return () => clearInterval(interval);
   }, [projectId, token]);
 
-  const handleCopy = () => {
-    if (codeData && codeData.code) {
-      navigator.clipboard.writeText(codeData.code);
+  const handleCopy = async () => {
+    const value = codeData?.code;
+    if (!value) return;
+
+    let ok = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && window.isSecureContext) {
+        await navigator.clipboard.writeText(value);
+        ok = true;
+      }
+    } catch (_) {
+      ok = false;
+    }
+
+    // Legacy fallback for mobile browsers or non-HTTPS origins
+    if (!ok && typeof document !== 'undefined') {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = value;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.top = '-9999px';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        textarea.setSelectionRange(0, value.length);
+        ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch (_) {
+        ok = false;
+      }
+    }
+
+    if (ok) {
+      setCopyError(false);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } else {
+      setCopied(false);
+      setCopyError(true);
+      setTimeout(() => setCopyError(false), 3000);
     }
   };
 
@@ -85,18 +123,35 @@ export default function DynamicSecurityCode({ projectId }) {
         </span>
       </div>
 
-      <div className="flex items-center justify-between bg-slate-100 dark:bg-dark-900/90 rounded-xl p-2.5 border border-slate-200 dark:border-slate-800">
-        <span className="font-mono text-base font-extrabold tracking-widest text-slate-800 dark:text-white">
+      <div className="flex items-center justify-between gap-2 bg-slate-100 dark:bg-dark-900/90 rounded-xl p-2.5 border border-slate-200 dark:border-slate-800">
+        <span className="font-mono text-base font-extrabold tracking-widest text-slate-800 dark:text-white select-all">
           {codeData ? codeData.code : '------'}
         </span>
         <button
+          type="button"
           onClick={handleCopy}
-          className="p-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-all shadow-sm cursor-pointer"
+          className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-mono font-bold transition-all shadow-sm cursor-pointer shrink-0 active:scale-95"
           title="Copiar código para compartir"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-500" />
+              <span className="text-emerald-600 dark:text-emerald-400">Copiado</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5" />
+              <span>Copiar</span>
+            </>
+          )}
         </button>
       </div>
+
+      {copyError && (
+        <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1.5 font-mono text-center">
+          No se pudo copiar automáticamente. Mantén presionado el código para copiarlo.
+        </p>
+      )}
 
       {/* Expiration Progress Bar */}
       <div className="w-full bg-slate-200 dark:bg-slate-800 h-1 rounded-full mt-2 overflow-hidden">
