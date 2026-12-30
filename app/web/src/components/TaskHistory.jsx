@@ -104,10 +104,10 @@ export default function TaskHistory({ projectId = 1 }) {
           <div className="p-2.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25 shrink-0">
             <Archive className="w-5 h-5" />
           </div>
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              Historial de Tareas Terminadas
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+              <span>Historial de Tareas Terminadas</span>
+              <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 font-bold whitespace-nowrap shrink-0 leading-tight">
                 {history.length} archivadas
               </span>
             </h3>

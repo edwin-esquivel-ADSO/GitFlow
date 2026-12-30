@@ -552,7 +552,7 @@ export default function ProjectView() {
         </div>
 
         {/* Tab Body */}
-        <div className="mt-2">
+        <div key={activeTab} className="mt-2 animate-tab-enter">
           {activeTab === 'kanban' && (
             <KanbanBoard 
               projectId={projectId} 
@@ -879,10 +879,10 @@ export default function ProjectView() {
                     key={member.id || idx}
                     type="button"
                     onClick={() => setSelectedProfileUserId(memberUserId)}
-                    className="w-full text-left p-3 rounded-2xl bg-slate-50 hover:bg-slate-100 dark:bg-dark-950 dark:hover:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-brand-cyan/50 flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                    className="w-full text-left p-3 rounded-2xl bg-slate-50 hover:bg-slate-100 dark:bg-dark-950 dark:hover:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-brand-cyan/50 flex items-center justify-between gap-2.5 cursor-pointer"
                     aria-label={`Ver perfil de ${member.name || member.username}`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <div className="relative shrink-0">
                         <img
                           src={member.avatar || `https://api.dicebear.com/7.x/identicon/svg?seed=${member.username}`}
@@ -897,29 +897,27 @@ export default function ProjectView() {
                         )}
                       </div>
 
-                      <div className="truncate">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
-                            {member.name || member.username}
-                          </span>
-                        </div>
-                        <span className="text-[11px] text-cyan-700 dark:text-brand-cyan font-mono block">
-                          @{member.username} · Ver perfil
+                      <div className="min-w-0 flex-1">
+                        <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate block">
+                          {member.name || member.username}
                         </span>
-                        <span className="text-[10px] text-slate-400 font-mono block">
-                          Unido: {member.joined_at ? new Date(member.joined_at).toLocaleDateString() : 'Activo'}
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate block">
+                          @{member.username}
+                        </span>
+                        <span className="text-[11px] text-cyan-600 dark:text-brand-cyan font-mono font-semibold inline-flex items-center gap-1 mt-0.5">
+                          Ver perfil →
                         </span>
                       </div>
                     </div>
 
                     <div className="shrink-0 flex items-center">
                       {isLeader ? (
-                        <span className="px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 text-[11px] font-mono font-bold flex items-center gap-1">
+                        <span className="px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 text-[11px] font-mono font-bold flex items-center gap-1 whitespace-nowrap">
                           <span>👑</span>
                           <span>Líder</span>
                         </span>
                       ) : (
-                        <span className="px-2.5 py-1 rounded-xl bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/25 text-[11px] font-mono font-medium flex items-center gap-1">
+                        <span className="px-2.5 py-1 rounded-xl bg-cyan-500/10 text-cyan-700 dark:text-brand-cyan border border-cyan-500/25 text-[11px] font-mono font-medium flex items-center gap-1 whitespace-nowrap">
                           <span>💻</span>
                           <span>Miembro</span>
                         </span>

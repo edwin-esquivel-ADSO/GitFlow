@@ -1469,15 +1469,24 @@ router.get('/projects/:id/members', authenticateToken, async (req, res) => {
     }
 
     const membersRes = await db.query(
-      `SELECT DISTINCT u.id AS user_id, u.id, u.username, u.name,
-              COALESCE(u.custom_avatar, u.avatar_url) AS avatar,
-              CASE WHEN p.owner_id = u.id THEN 'OWNER' ELSE COALESCE(pm.role, 'MEMBER') END AS role,
-              COALESCE(pm.joined_at, p.created_at) AS joined_at
-       FROM users u
-       JOIN projects p ON p.id = $1
-       LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
-       WHERE p.owner_id = u.id OR pm.user_id IS NOT NULL
-       ORDER BY (CASE WHEN p.owner_id = u.id THEN 0 ELSE 1 END) ASC, joined_at ASC`,
+      `SELECT m.user_id, m.id, m.username, m.name, m.avatar, m.role, m.joined_at
+       FROM (
+         SELECT DISTINCT ON (u.id)
+                u.id AS user_id,
+                u.id,
+                u.username,
+                u.name,
+                COALESCE(u.custom_avatar, u.avatar_url) AS avatar,
+                CASE WHEN p.owner_id = u.id THEN 'OWNER' ELSE COALESCE(pm.role, 'MEMBER') END AS role,
+                COALESCE(pm.joined_at, p.created_at) AS joined_at,
+                CASE WHEN p.owner_id = u.id THEN 0 ELSE 1 END AS owner_sort
+         FROM users u
+         JOIN projects p ON p.id = $1
+         LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = u.id
+         WHERE p.owner_id = u.id OR pm.user_id IS NOT NULL
+         ORDER BY u.id, pm.joined_at ASC NULLS LAST
+       ) m
+       ORDER BY m.owner_sort ASC, m.joined_at ASC`,
       [projectId]
     );
 

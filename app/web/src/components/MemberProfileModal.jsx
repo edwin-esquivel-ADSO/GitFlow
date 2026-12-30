@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   GitCommit,
   ShieldCheck,
-  Calendar,
   FolderKanban
 } from 'lucide-react';
 
@@ -66,14 +65,14 @@ export default function MemberProfileModal({ projectId, userId, isOpen, onClose 
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-dark-950/80 backdrop-blur-sm animate-fade-in font-sans"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-900/20 dark:bg-black/45 backdrop-blur-[2px] animate-fade-in font-sans"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Perfil de miembro de la sala"
     >
       <div
-        className="glass-panel w-full max-w-lg p-5 sm:p-6 rounded-3xl border border-slate-300 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 max-h-[90vh] overflow-y-auto space-y-4"
+        className="w-full max-w-md p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-2xl bg-white dark:bg-dark-900 max-h-[88vh] overflow-y-auto space-y-4 animate-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -131,10 +130,6 @@ export default function MemberProfileModal({ projectId, userId, isOpen, onClose 
                 </div>
                 <span className="text-xs font-mono text-cyan-700 dark:text-brand-cyan block">
                   @{profile.username}
-                </span>
-                <span className="text-[10px] font-mono text-slate-500 flex items-center gap-1 mt-1">
-                  <Calendar className="w-3 h-3" />
-                  En GitFlow desde {profile.member_since ? new Date(profile.member_since).toLocaleDateString('es-ES', { month: 'short', year: 'numeric' }) : '—'}
                 </span>
               </div>
             </div>
@@ -250,10 +245,6 @@ export default function MemberProfileModal({ projectId, userId, isOpen, onClose 
                   );
                 })}
               </div>
-            </div>
-
-            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-mono text-emerald-800 dark:text-emerald-300">
-              Privacidad protegida: no se muestran correos, repositorios ni contenido de salas en las que no eres miembro.
             </div>
           </div>
         )}

@@ -201,16 +201,19 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
 
   return (
     <>
-      {/* Floating Trigger Button: Compact circle, expands on hover to reveal name */}
+      {/* Floating Trigger Button: Animated circular robot on mobile & web, expands on hover */}
       {!isOpen && (
         <button
           onClick={() => setIsOpen(true)}
-          className="fixed bottom-20 md:bottom-6 right-5 z-40 h-12 px-3.5 hover:px-4 focus-visible:px-4 rounded-full bg-gradient-to-tr from-brand-cyan to-brand-violet text-dark-950 font-bold text-xs shadow-xl shadow-brand-cyan/25 hover:scale-105 active:scale-95 transition-all duration-300 flex items-center justify-center group"
+          className="fixed bottom-20 md:bottom-6 right-5 z-40 h-12 px-3.5 hover:px-4 focus-visible:px-4 rounded-full bg-gradient-to-tr from-brand-cyan to-brand-violet text-dark-950 font-bold text-xs shadow-xl shadow-brand-cyan/30 hover:scale-105 active:scale-95 transition-all duration-200 flex items-center justify-center group animate-bot-float"
           title="GitFlow Stack Asistente"
           aria-label="Abrir GitFlow Stack Asistente"
         >
-          <Bot className="w-5 h-5 text-dark-950 shrink-0 group-hover:rotate-12 transition-transform duration-300" />
-          <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 group-hover:max-w-[210px] group-hover:opacity-100 group-hover:ml-2 group-focus-visible:max-w-[210px] group-focus-visible:opacity-100 group-focus-visible:ml-2 font-extrabold tracking-tight transition-all duration-300">
+          <span className="relative flex items-center justify-center shrink-0">
+            <span className="absolute -inset-1 rounded-full bg-white/30 animate-ping opacity-40 pointer-events-none" />
+            <Bot className="w-5 h-5 text-dark-950 relative z-10 animate-bot-wiggle group-hover:rotate-12" />
+          </span>
+          <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 group-hover:max-w-[210px] group-hover:opacity-100 group-hover:ml-2 group-focus-visible:max-w-[210px] group-focus-visible:opacity-100 group-focus-visible:ml-2 font-extrabold tracking-tight transition-all duration-250">
             GitFlow Stack Asistente
           </span>
         </button>
@@ -230,7 +233,7 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
           <div className="p-3.5 px-4 bg-slate-100 dark:bg-dark-950/90 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-brand-cyan to-brand-violet flex items-center justify-center text-dark-950 shadow-sm">
-                <Bot className="w-4 h-4" />
+                <Bot className="w-4 h-4 animate-bot-wiggle" />
               </div>
               <div>
                 <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5 font-sans">
@@ -321,10 +324,11 @@ export default function RoomChatbot({ projectId = 1, projectName = 'GitFlow' }) 
           {/* Quick Actions Bar */}
           <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800/80 bg-slate-50/70 dark:bg-dark-950/60 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
             {[
-              { label: 'Resumen', q: '¿De qué trata esta sala?' },
-              { label: 'QA', q: '¿Qué tareas están en QA?' },
+              { label: '¿Qué sigue?', q: '¿Qué sigue y qué es urgente?' },
+              { label: 'QA / Devueltas', q: '¿Qué tareas están en QA o devueltas?' },
               { label: 'Analítica', q: 'Ver analítica y ranking del equipo' },
-              { label: 'PRs & Commits', q: 'Pull Requests y últimos commits' },
+              { label: 'PRs', q: 'Pull Requests abiertos y commits' },
+              { label: 'Resumen', q: '¿De qué trata esta sala?' },
               { label: 'Miembros', q: '¿Quiénes son los miembros del equipo?' },
               { label: 'Docs', q: '¿Qué documentos hay en las carpetas?' }
             ].map((item) => (

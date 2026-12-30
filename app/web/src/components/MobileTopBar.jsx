@@ -27,7 +27,7 @@ export default function MobileTopBar({ projectName = 'GitFlow', onOpenRoomsModal
           <span className="text-xs font-bold text-slate-900 dark:text-white truncate block">
             {projectName}
           </span>
-          <span className="text-[10px] text-cyan-600 dark:text-brand-cyan block font-mono font-bold">
+          <span className="text-[10px] text-cyan-600 dark:text-brand-cyan block font-mono font-bold whitespace-nowrap">
             Cambiar Sala ▾
           </span>
         </button>
