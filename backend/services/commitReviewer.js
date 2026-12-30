@@ -152,11 +152,16 @@ function runStaticChecks(files = []) {
 }
 
 /**
- * Layer 2: Semantic AI review using Gemini 2.5 Flash (optional, activates automatically when GEMINI_API_KEY is set).
+ * Layer 2: Semantic AI review using Gemini 2.5 Flash (with automatic fallback to gemini-2.0-flash if 404).
  */
 async function runGeminiReview({ commitHash, commitMessage, task, diffText, staticFindings }) {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || !diffText.trim()) return null;
+  if (!apiKey) {
+    return { skipped: true, reason: 'GEMINI_API_KEY no detectada en este despliegue de Vercel (haz Redeploy tras agregarla).' };
+  }
+  if (!diffText.trim()) {
+    return { skipped: true, reason: 'Diff vacío o archivos omitidos (binarios/lockfiles).' };
+  }
 
   const taskContext = task
     ? `Tarea vinculada #${task.id}: ${task.title}\nDescripción: ${task.description || 'N/A'}\nInstrucciones: ${task.instructions || 'N/A'}`
@@ -177,46 +182,61 @@ async function runGeminiReview({ commitHash, commitMessage, task, diffText, stat
     diffText.slice(0, MAX_PATCH_CHARS)
   ].filter(Boolean).join('\n');
 
-  try {
-    const res = await axios.post(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1
-        }
-      },
-      { timeout: 12000 }
-    );
+  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  let lastError = null;
 
-    const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    if (!text) return null;
-    const parsed = JSON.parse(text);
-    const validStatus = ['OK', 'WARN', 'ISSUE'].includes(parsed.status) ? parsed.status : 'OK';
-    const validFindings = Array.isArray(parsed.findings)
-      ? parsed.findings
-          .filter(f => f && f.problem)
-          .slice(0, 8)
-          .map(f => ({
-            type: ['BUG', 'SECURITY', 'TASK_REQUIREMENT'].includes(f.type) ? f.type : 'BUG',
-            severity: ['LOW', 'MEDIUM', 'HIGH'].includes(f.severity) ? f.severity : 'MEDIUM',
-            file: String(f.file || '').slice(0, 200),
-            line: Number.isInteger(Number(f.line)) && Number(f.line) > 0 ? Number(f.line) : null,
-            problem: String(f.problem || '').slice(0, 500),
-            howToFix: String(f.howToFix || '').slice(0, 500)
-          }))
-      : [];
+  for (const model of modelsToTry) {
+    try {
+      const res = await axios.post(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.1
+          }
+        },
+        { timeout: 12000 }
+      );
 
-    return {
-      status: validStatus,
-      summary: String(parsed.summary || '').slice(0, 500),
-      findings: validFindings
-    };
-  } catch (err) {
-    console.warn('[CommitReviewer Gemini Warn]:', err.response?.data?.error?.message || err.message);
-    return null;
+      const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      if (!text) {
+        lastError = `Respuesta vacía de ${model}`;
+        continue;
+      }
+      const parsed = JSON.parse(text);
+      const validStatus = ['OK', 'WARN', 'ISSUE'].includes(parsed.status) ? parsed.status : 'OK';
+      const validFindings = Array.isArray(parsed.findings)
+        ? parsed.findings
+            .filter(f => f && f.problem)
+            .slice(0, 8)
+            .map(f => ({
+              type: ['BUG', 'SECURITY', 'TASK_REQUIREMENT'].includes(f.type) ? f.type : 'BUG',
+              severity: ['LOW', 'MEDIUM', 'HIGH'].includes(f.severity) ? f.severity : 'MEDIUM',
+              file: String(f.file || '').slice(0, 200),
+              line: Number.isInteger(Number(f.line)) && Number(f.line) > 0 ? Number(f.line) : null,
+              problem: String(f.problem || '').slice(0, 500),
+              howToFix: String(f.howToFix || '').slice(0, 500)
+            }))
+        : [];
+
+      return {
+        ok: true,
+        model,
+        status: validStatus,
+        summary: String(parsed.summary || '').slice(0, 500),
+        findings: validFindings
+      };
+    } catch (err) {
+      const status = err.response?.status;
+      const msg = err.response?.data?.error?.message || err.message;
+      lastError = `${model} (${status || 'error'}): ${String(msg || '').slice(0, 140)}`;
+      console.warn('[CommitReviewer Gemini Warn]:', lastError);
+      if (status !== 404) break;
+    }
   }
+
+  return { skipped: true, reason: lastError || 'Error desconocido al llamar Gemini.' };
 }
 
 function computeWorstStatus(findings) {
@@ -307,7 +327,7 @@ async function reviewCommit({ projectId, commitHash, repo = null, triggerEmail =
   // Merge findings (deduplicate by file + problem prefix)
   const merged = [...staticFindings];
   const seen = new Set(merged.map(f => `${f.file}:${f.type}:${String(f.problem).slice(0, 30)}`));
-  if (aiResult?.findings) {
+  if (aiResult?.ok && Array.isArray(aiResult.findings)) {
     for (const f of aiResult.findings) {
       const key = `${f.file}:${f.type}:${String(f.problem).slice(0, 30)}`;
       if (!seen.has(key)) {
@@ -317,10 +337,11 @@ async function reviewCommit({ projectId, commitHash, repo = null, triggerEmail =
     }
   }
 
-  const engine = aiResult ? 'static+gemini-2.5-flash' : 'static';
+  const engine = aiResult?.ok ? `static+${aiResult.model}` : 'static';
+  const aiNote = aiResult?.ok ? null : (aiResult?.reason || null);
   const status = computeWorstStatus(merged);
   const summary =
-    aiResult?.summary ||
+    (aiResult?.ok && aiResult.summary) ||
     (files.length === 0
       ? 'No fue posible descargar el diff desde GitHub para inspección profunda.'
       : merged.length === 0
@@ -386,6 +407,7 @@ async function reviewCommit({ projectId, commitHash, repo = null, triggerEmail =
     }
   }
 
+  if (saved) saved.ai_note = aiNote;
   return saved;
 }
 

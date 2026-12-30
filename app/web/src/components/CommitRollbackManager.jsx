@@ -121,8 +121,9 @@ export default function CommitRollbackManager({ projectId = 1, project, refreshK
       const data = await res.json();
       if (res.ok && data.success) {
         const status = data.review?.status;
+        const noteSuffix = data.review?.ai_note ? ` (${data.review.ai_note})` : '';
         showToast(
-          data.message || 'Revisión completada.',
+          (data.message || 'Revisión completada.') + noteSuffix,
           status === 'ISSUE' ? 'error' : status === 'WARN' ? 'warning' : 'success'
         );
         setExpandedReviews(prev => ({ ...prev, [commitHash]: true }));
