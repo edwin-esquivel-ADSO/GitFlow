@@ -190,17 +190,33 @@ async function runGeminiReview({ commitHash, commitMessage, task, diffText, stat
 
   for (const model of modelsToTry) {
     try {
-      const res = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.1
-          }
-        },
-        { timeout: 12000 }
-      );
+      const requestBody = (withNoThinking) => ({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+          ...(withNoThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+        }
+      });
+
+      let res;
+      try {
+        res = await axios.post(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          requestBody(true),
+          { timeout: 25000 }
+        );
+      } catch (firstErr) {
+        if (firstErr.response?.status === 400 && /thinking/i.test(firstErr.response?.data?.error?.message || '')) {
+          res = await axios.post(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            requestBody(false),
+            { timeout: 25000 }
+          );
+        } else {
+          throw firstErr;
+        }
+      }
 
       const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
       if (!text) {
